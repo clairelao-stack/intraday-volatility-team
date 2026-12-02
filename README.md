@@ -2,7 +2,7 @@
 
 **每人一个代码文件。先用 examples 中的模拟数据各自开工，之后换成真实输入。**
 
-这是协作框架；正式的数据处理、特征和模型还需要大家实现。`--demo` 只是检查文件如何衔接，不能作为实验结果。
+P5 的验证与评估代码已实现；正式的数据处理、特征和模型仍由 P1–P4 实现。`--demo` 只是检查文件如何衔接，不能作为实验结果。
 
 ## 1. 每个人负责什么
 
@@ -49,6 +49,8 @@ P4 → results/predictions_tree.csv ────┴→ P5 → results/metrics.cs
 
 ## 4. 每个人怎样开始
 
+统一入口已提供：`python main.py demo` 运行五个独立模拟演示；`python main.py p5 --demo` 只运行 P5。P5 的真实数据命令、指标解释与答辩要点见 [P5_README.md](P5_README.md)。
+
 在 GitHub 点 Code → Download ZIP，或者 clone 本仓库。解压后，在仓库文件夹打开终端，用 Python 3.11 或更新版本执行自己负责的一条：
 
 ```bash
@@ -61,7 +63,7 @@ python p5_validation_evaluation.py --demo
 
 每条都可以单独运行，使用 `examples/`，输出到 `data/demo_*.csv` 或 `results/demo_*.csv`。**不用先装研究依赖；demo 只用 Python 标准库。** 正式实现 pandas/sklearn/XGBoost 时，再执行 `python -m pip install -r requirements.txt`。
 
-正式实现时打开自己的 `.py`，按 `TODO` 写 `run()`，读取约定的真实文件；完成后运行 `python 自己的文件.py`。保留 `--demo` 方便大家随时检查交接。
+P1–P4 继续在自己的 `.py` 按 `TODO` 实现正式流程。P5 通过 `python main.py p5 splits ...` 给出划分，通过 `python main.py p5 evaluate ...` 评估真实预测；先用 `--demo` 熟悉输入输出。
 
 ## 5. 全组只记住这些规则
 
@@ -69,7 +71,7 @@ python p5_validation_evaluation.py --demo
 2. 常规数据是纽约 9:30–16:00；确认分钟 bar 起止含义，并考虑提前收盘。Trade/Bid/Ask 独立解析后按时间合并；标签不得跨收盘、缺分钟或非交易间隔。
 3. P5 用实际数据覆盖确定 expanding-window 日期；按时间切分、间隔至少 H 分钟、检查训练 `target_end`；17 资产统一时间边界，不随机拆行。最终测试在方法冻结后才打开。
 4. P3/P4 在每个训练 fold 内拟合填补、缩放、归一化和调参；三种模式为每资产、pooled、pooled+资产ID及归一化。P5 提供留一资产的划分；P3/P4 运行，未见资产不能用其测试统计量归一化。
-5. P5 完整评估要补齐 QLIKE、Spearman、分类 PR-AUC/recall/校准、按资产/H/时段/市场状态汇总；当前 demo 仅演示 MAE、RMSE 和相对基线的 R²。分类概率由 P3/P4 的分类器提供，不能把 log RV 当概率；最高十分位阈值只用训练期确定。
+5. P5 完整评估要补齐 QLIKE、Spearman、分类 PR-AUC/recall/校准、按资产/H/时段/市场状态汇总；P5 已实现完整指标与分组，模拟演示数字仅用于检查代码。分类概率由 P3/P4 的分类器提供，不能把 log RV 当概率；最高十分位阈值只用训练期确定。
 6. 真实 CSV、模型和大结果放在本地 `data/`、`results/`，这些文件默认不上传。`examples/` 是可上传的合成样本，别修改它们的接口。
 
 先用一个资产、H=5 跑通，再扩展；图表和报告等真实结果出来后一起整理。
