@@ -49,7 +49,7 @@ P4 → results/predictions_tree.csv ────┴→ P5 → results/metrics.cs
 
 ## 4. 每个人怎样开始
 
-统一入口已提供：`python main.py demo` 运行五个独立模拟演示；`python main.py p5 --demo` 只运行 P5。P5 的真实数据命令、指标解释与答辩要点见 [P5_README.md](P5_README.md)。
+统一入口已提供：`python main.py demo` 运行五个独立模拟演示；`python main.py p5 --demo` 只运行 P5。P5 的命令参数可运行 `python main.py p5 --help` 查看。
 
 在 GitHub 点 Code → Download ZIP，或者 clone 本仓库。解压后，在仓库文件夹打开终端，用 Python 3.11 或更新版本执行自己负责的一条：
 
