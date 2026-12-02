@@ -1,6 +1,6 @@
 # P5：Validation + Evaluation 使用说明
 
-你的主要代码仍在 **`p5_validation_evaluation.py` 一个文件**。`main.py` 只负责调用步骤，`test_p5.py` 检查公式与时间边界。
+你的主要代码仍在 **`p5_validation_evaluation.py` 一个文件**。`main.py` 负责调用各步骤。
 
 ## 先运行这一条
 
@@ -99,10 +99,10 @@ python main.py p5 evaluate --features data/features.csv --splits results/splits.
 - 模型指标为什么可能给出不同排名？RMSE 更惩罚大误差，Spearman 看排序，QLIKE 在方差尺度衡量相对误差；需结合目标解释。
 - 如何证明你的代码可信？手算边界样例、与 sklearn/SciPy 对照、乱序/重复/错标签测试，以及真实输入的覆盖审计。测试通过不等于真实预测有效。
 
-## 运行测试
+## 检查能否运行
 
 ```bash
-python -m unittest test_p5 -v
+python main.py demo
 ```
 
-核心测试不需第三方包。若安装 sklearn/SciPy，还会自动运行随机含并列值样本的参考实现对照。GitHub CI 会运行两者与绘图演示。
+云端检查也会运行模拟演示与绘图。
