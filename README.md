@@ -69,7 +69,7 @@ planning/                15 个可导入 GitHub 的初始任务
 ## 第一轮协作
 
 1. 在 `config/team.json` 填 5 人姓名、GitHub 用户名；确认 A–E 分工。
-2. 每人领取 [`planning/BACKLOG.md`](planning/BACKLOG.md) 中自己的首个任务；已有 GitHub 仓库时可用 `scripts/create_issues.py` 导入 15 个任务。
+2. 15 个 [GitHub Issues](https://github.com/clairelao-stack/intraday-volatility-team/issues) 已建立；每人领取 [`planning/BACKLOG.md`](planning/BACKLOG.md) 中自己的首个任务。用户名确认后再绑定 assignee。
 3. A、B、C 先确认 [`docs/CONTRACTS.md`](docs/CONTRACTS.md)；其他人可先用合成数据、接口和自己的任务并行工作。
 4. 从 `main` 建短分支（如 `feat/a-data-parser`），开 PR，指定表中复核人；通过检查后合并。
 5. 按 [`docs/MILESTONES.md`](docs/MILESTONES.md) 推进。先跑通一个资产、H=5，再扩展全部资产与时域。

@@ -16,6 +16,10 @@ git push -u origin main
 
 若本地已经有 `.git`/初始提交，跳过重复的 init/commit；若已经有关联远程，先检查 `git remote -v`。
 
+## 本次已完成与待完成
+
+已创建 private 仓库、提交框架、建立 15 个 Issues，首次云端 CI 通过。成员名单仍为空；尚未邀请协作者、启用分支保护或创建 Project 看板。
+
 ## 管理员设置
 
 - Settings → Collaborators：邀请其他 4 人，填写 `config/team.json`。
