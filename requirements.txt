@@ -1,0 +1,6 @@
+# 正式研究代码需要时再安装；--demo 不需要这些包。
+numpy>=1.26,<3
+pandas>=2.2,<3
+scikit-learn>=1.4,<2
+xgboost>=2,<4
+matplotlib>=3.8

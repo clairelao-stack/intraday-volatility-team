@@ -1,0 +1,17 @@
+name: Check examples
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python p1_data.py --demo
+      - run: python p2_features.py --demo
+      - run: python p3_linear.py --demo
+      - run: python p4_tree.py --demo
+      - run: python p5_validation_evaluation.py --demo

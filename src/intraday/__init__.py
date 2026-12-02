@@ -1,1 +1,0 @@
-"""Intraday volatility collaboration scaffold."""

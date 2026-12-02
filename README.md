@@ -1,86 +1,75 @@
-# Intraday Volatility · 五人协作项目
+# Intraday Project · 五人简易协作版
 
-仓库：<https://github.com/clairelao-stack/intraday-volatility-team>（Private）
+**每人一个代码文件。先用 examples 中的模拟数据各自开工，之后换成真实输入。**
 
-IEOR 4500：用 17 个资产的一分钟 Trade / Bid / Ask 数据预测未来 **5、15、30 分钟波动率**，比较历史波动率、Ridge、Lasso 与 XGBoost。
+这是协作框架；正式的数据处理、特征和模型还需要大家实现。`--demo` 只是检查文件如何衔接，不能作为实验结果。
 
-> 这是可开始协作的项目框架，不是已完成的研究。可运行部分是数据审计工具、目标与基线参考实现、时间切分检查及合成数据演示；真实数据清洗、特征、训练与正式评估由团队按任务完成。演示数字不得用作论文结果。
+## 1. 每个人负责什么
 
-## 五人分工
-
-| 成员 | 主责 | 独立交付物 | 复核人 |
+| 人员 | 主要文件 | 做什么 | 任务 |
 |---|---|---|---|
-| A | 数据工程 | 三块独立解析、时区/交易时段、合并、质量报告 | B |
-| B | 特征与标签 | 四类特征、H=5/15/30 标签、跨资产特征、防泄漏检查 | C |
-| C | 验证、基线与线性模型 | 公共 folds、历史基线、Ridge/Lasso、三种训练模式 | D |
-| D | XGBoost 与实验 | 树模型、调参、报价特征消融、留一资产实验 | E |
-| E | 评估、分类与整合 | 统一指标、高波动分类、图表、报告主编、CI | A |
+| P1 | [p1_data.py](p1_data.py) | 清洗数据、计算未来波动率标签 | [领取](https://github.com/clairelao-stack/intraday-volatility-team/issues/1) |
+| P2 | [p2_features.py](p2_features.py) | 四类特征，保持标签不变 | [领取](https://github.com/clairelao-stack/intraday-volatility-team/issues/4) |
+| P3 | [p3_linear.py](p3_linear.py) | 历史基线、Ridge、Lasso | [领取](https://github.com/clairelao-stack/intraday-volatility-team/issues/7) |
+| P4 | [p4_tree.py](p4_tree.py) | XGBoost | [领取](https://github.com/clairelao-stack/intraday-volatility-team/issues/10) |
+| P5（你） | [p5_validation_evaluation.py](p5_validation_evaluation.py) | 时间划分、防泄漏检查、指标、比较和画图 | [领取](https://github.com/clairelao-stack/intraday-volatility-team/issues/13) |
 
-**每个人都写自己模块对应的报告段落。** E 负责整合，不负责代写所有报告。成员对应关系填写在 [`config/team.json`](config/team.json)，详细边界见 [`docs/TEAM.md`](docs/TEAM.md)。
+分工按你发的五人图整理；Validation 由 P5 统一负责。最终报告每人写自己的部分，全员一起整理。
 
-## 开始使用
-
-Python 3.11 或更新版本；核心演示和测试只用标准库。仓库拥有者先邀请其他成员后，大家可 clone：
-
-```bash
-git clone https://github.com/clairelao-stack/intraday-volatility-team.git
-cd intraday-volatility-team
-```
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-python -m unittest discover -s tests -v
-python -m intraday.demo --output artifacts/demo
-```
-
-Windows PowerShell 激活命令：`.venv\Scripts\Activate.ps1`。实际建模时再安装 `python -m pip install -e '.[research]'`。
-
-取得课程原始压缩包后，在仓库根目录运行（数据只留在各自本地）：
-
-```bash
-python scripts/import_data.py /path/to/intraday.zip
-python scripts/audit_data.py --data data/raw --output artifacts/data_audit.csv
-```
-
-不要把原始 CSV、模型或大体积实验文件提交到 Git。`artifacts/` 和数据目录已加入 `.gitignore`。
-
-## 目录与接口
+## 2. 文件怎么交接
 
 ```text
-config/                  团队、资产、实验配置
-src/intraday/
-  contracts.py           A → B → C/D → E 的共享数据结构
-  data/                  A：解析、清洗、交易时段
-  features/              B：特征构建与标签
-  validation/            C：按时间切分与 purge 检查
-  models/                C/D：基线、线性模型、树模型
-  evaluation/            E：评估、分类与结果表
-  demo.py                不依赖真实数据的最小演示
-scripts/                 本地导入、数据审计、Issue 导入
-notebooks/               探索入口；公共逻辑移到 src/
-tests/                   时间边界、目标、CSV 与泄漏检查
-reports/                 报告提纲与共享结果表头
-planning/                15 个可导入 GitHub 的初始任务
-.github/                 CI、Issue 表单、PR 模板
+P1 → data/panel.csv → P2 → data/features.csv → P3、P4
+P5 → results/splits.csv ─────────────────────→ P3、P4
+P3 → results/predictions_linear.csv ──┐
+P4 → results/predictions_tree.csv ────┴→ P5 → results/metrics.csv 和图
 ```
 
-## 第一轮协作
+**大家现在就能同步开始：** P1 做真实数据；P2 用 `examples/panel.csv`；P3/P4 用 `examples/features.csv` + `examples/splits.csv`；P5 用 `examples/predictions.csv` 写评估，并先写时间划分函数。正式文件没准备好时，不需要等待其他人。
 
-1. 在 `config/team.json` 填 5 人姓名、GitHub 用户名；确认 A–E 分工。
-2. 15 个 [GitHub Issues](https://github.com/clairelao-stack/intraday-volatility-team/issues) 已建立；每人领取 [`planning/BACKLOG.md`](planning/BACKLOG.md) 中自己的首个任务。用户名确认后再绑定 assignee。
-3. A、B、C 先确认 [`docs/CONTRACTS.md`](docs/CONTRACTS.md)；其他人可先用合成数据、接口和自己的任务并行工作。
-4. 从 `main` 建短分支（如 `feat/a-data-parser`），开 PR，指定表中复核人；通过检查后合并。
-5. 按 [`docs/MILESTONES.md`](docs/MILESTONES.md) 推进。先跑通一个资产、H=5，再扩展全部资产与时域。
+## 3. 只固定这几个接口
 
-## 研究约束
+列名和顺序直接看 `examples/` 下 CSV 的第一行。CSV 不写额外的行号列；数字缺失用空值，不用 0 代替。
 
-- 不允许按行随机切分。所有资产使用相同的时间边界，训练与验证间隔至少 H 分钟，并检查训练标签结束时间。
-- 所有缩放、填补、特征选择、归一化和高波动分位数只在训练数据拟合。
-- 目标不得跨收盘、缺失分钟或非交易区间；Trade / Bid / Ask 不得按 CSV 行号合并。
-- 最终测试集在模型决策冻结前保持封存。PDF 中 Jan–July 是示例切分；本数据资产覆盖不一致，须先审计并批准实际日期。
+| 文件 | 一行代表什么 | 必须遵守 |
+|---|---|---|
+| `panel.csv` | 某资产、某一分钟、某个 H 的观测与标签 | `(asset, timestamp, horizon)` 唯一；Trade/Bid/Ask 各保留 open/close/high/low/value/volume/ticks；H 为 5/15/30 |
+| `features.csv` | 同一观测的特征与标签 | 保留 panel 的键、标签、target_end；其余为固定的特征列 |
+| `splits.csv` | 某观测在某个 fold 属于哪一组 | 键加 `fold`；`split` 只能是 train/validation/test |
+| `predictions*.csv` | 一个模型在验证/测试上的一条预测 | 列名与示例一致；不提交训练集预测做测试评估 |
 
-初步数据审计已运行，汇总表见 [`reports/initial_data_audit.csv`](reports/initial_data_audit.csv)；它不等于已完成真实数据清洗。
+统一约定：
 
-完整的作业要求映射见 [`docs/REQUIREMENTS.md`](docs/REQUIREMENTS.md)；本框架的临时约定与待确认事项见 [`docs/DECISIONS.md`](docs/DECISIONS.md)。GitHub 设置见 [`docs/GITHUB_SETUP.md`](docs/GITHUB_SETUP.md)。
+- `timestamp`、`target_end` 存带时区的 UTC 时间，例如 `2021-03-01T15:00:00+00:00`；纽约本地时间用于判定交易日/时段，源时区由 P1 查证。
+- `rv = sqrt(sum(未来 H 分钟 log return²))`，`y_log = log(rv + 1e-8)`；`target_end` 是标签最后一分钟。
+- `baseline_pred_log` 是同 H 过去窗口的 log RV；`past_log_rv` 可作为特征。首次会缺失时，保持缺失，不从未来填补。
+- 所有特征列统一以 `x_` 开头，示例给出六列。P2 可以增加新的数值型 `x_` 特征，P3/P4 自动读取这些列，无需逐次改代码；旧列含义保持一致。
+- 模型只选 `x_` 开头的数值列；`rv, y_log, target_end` 禁止进入 X。P2 按作业补齐四类特征；正式比较前冻结特征列表，所有模型使用同一版本。
+- 内部函数随个人修改；交接文件的路径、键、列名、单位或含义要改，先全组确认。固定接口能减少互相影响，但无法消除数据质量问题。
+
+## 4. 每个人怎样开始
+
+在 GitHub 点 Code → Download ZIP，或者 clone 本仓库。解压后，在仓库文件夹打开终端，用 Python 3.11 或更新版本执行自己负责的一条：
+
+```bash
+python p1_data.py --demo
+python p2_features.py --demo
+python p3_linear.py --demo
+python p4_tree.py --demo
+python p5_validation_evaluation.py --demo
+```
+
+每条都可以单独运行，使用 `examples/`，输出到 `data/demo_*.csv` 或 `results/demo_*.csv`。**不用先装研究依赖；demo 只用 Python 标准库。** 正式实现 pandas/sklearn/XGBoost 时，再执行 `python -m pip install -r requirements.txt`。
+
+正式实现时打开自己的 `.py`，按 `TODO` 写 `run()`，读取约定的真实文件；完成后运行 `python 自己的文件.py`。保留 `--demo` 方便大家随时检查交接。
+
+## 5. 全组只记住这些规则
+
+1. 每人主要改自己的文件。修改前同步最新仓库；完成一个小功能就提交，开 Pull Request 请一位队友检查后合并。
+2. 常规数据是纽约 9:30–16:00；确认分钟 bar 起止含义，并考虑提前收盘。Trade/Bid/Ask 独立解析后按时间合并；标签不得跨收盘、缺分钟或非交易间隔。
+3. P5 用实际数据覆盖确定 expanding-window 日期；按时间切分、间隔至少 H 分钟、检查训练 `target_end`；17 资产统一时间边界，不随机拆行。最终测试在方法冻结后才打开。
+4. P3/P4 在每个训练 fold 内拟合填补、缩放、归一化和调参；三种模式为每资产、pooled、pooled+资产ID及归一化。P5 提供留一资产的划分；P3/P4 运行，未见资产不能用其测试统计量归一化。
+5. P5 完整评估要补齐 QLIKE、Spearman、分类 PR-AUC/recall/校准、按资产/H/时段/市场状态汇总；当前 demo 仅演示 MAE、RMSE 和相对基线的 R²。分类概率由 P3/P4 的分类器提供，不能把 log RV 当概率；最高十分位阈值只用训练期确定。
+6. 真实 CSV、模型和大结果放在本地 `data/`、`results/`，这些文件默认不上传。`examples/` 是可上传的合成样本，别修改它们的接口。
+
+先用一个资产、H=5 跑通，再扩展；图表和报告等真实结果出来后一起整理。
