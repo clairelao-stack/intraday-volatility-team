@@ -1,0 +1,34 @@
+{
+  "members": [
+    {
+      "role": "A",
+      "name": "",
+      "github": "",
+      "reviewer": "B"
+    },
+    {
+      "role": "B",
+      "name": "",
+      "github": "",
+      "reviewer": "C"
+    },
+    {
+      "role": "C",
+      "name": "",
+      "github": "",
+      "reviewer": "D"
+    },
+    {
+      "role": "D",
+      "name": "",
+      "github": "",
+      "reviewer": "E"
+    },
+    {
+      "role": "E",
+      "name": "",
+      "github": "",
+      "reviewer": "A"
+    }
+  ]
+}

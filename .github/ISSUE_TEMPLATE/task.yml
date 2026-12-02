@@ -1,0 +1,31 @@
+name: 项目任务
+description: 明确主责、依赖与验收标准
+title: "[角色/编号] 任务标题"
+body:
+  - type: input
+    id: owner
+    attributes:
+      label: 主责人与复核人
+      placeholder: "A @user；复核 B @reviewer"
+    validations:
+      required: true
+  - type: textarea
+    id: deliverable
+    attributes:
+      label: 交付物与涉及路径
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: 前置依赖与接口
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      value: |
+        - [ ] 实现并验证
+        - [ ] 更新对应报告段落
+        - [ ] 复核通过
+    validations:
+      required: true
