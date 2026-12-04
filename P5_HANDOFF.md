@@ -2,10 +2,20 @@
 
 P5 evaluates prediction files supplied by P3/P4. The placeholder workflow exercises the same interface without fitting models. For environment and data preparation, see [LOCAL_SETUP.md](LOCAL_SETUP.md).
 
+## Current real-model run
+
+`python p5_real.py all` trains Ridge, Lasso, and XGBoost on the development fixture described below, using the repository's full hyperparameter grids and three time-series inner CV splits. It evaluates the historical baseline and all three training modes; real LOAO compares pooled modes only. Expanding-window evaluation also includes matched models trained without quote features, named with the `__no_quotes` suffix.
+
+Results are saved in `results/p5_real/{expanding,inner,loao}/evaluation/`, with predictions, training logs, selected hyperparameters, coefficients or feature importances in adjacent directories. `real_summary.json` records the experiment scope and model-source hashes. This is a genuine fit-and-predict development run over three assets, not a completed 17-asset final study.
+
+Current P3/P4 outputs have no `p_high`. P5 therefore reports real regression metrics and explicitly marks classification as unavailable. The old placeholder classification plots are not real results. Classification still requires trained classifiers and their probabilities to meet the full project requirements.
+
+Some Lasso candidates in inner hyperparameter searches emit convergence warnings. Training logs retain these warnings; `linear_hyperparameters.csv` records convergence of the selected models after refitting. Candidate convergence should be addressed before treating this development run as a final model-selection study.
+
 ## Experiments required by the project
 
 1. **Nonlinear versus baseline and linear models.** Compare XGBoost, Ridge, Lasso, and the historical-volatility baseline on identical observations using the regression metrics below.
-2. **Incremental value of quote information.** P3/P4 must train matched models with and without quote features, holding the training mode, folds, evaluation samples, and other features fixed. Use distinct names, such as `ridge_pooled_trade_only` and `ridge_pooled_trade_quotes`. P5 can compare these files, but the current placeholders do not constitute an ablation experiment.
+2. **Incremental value of quote information.** P3/P4 must train matched models with and without quote features, holding the training mode, folds, evaluation samples, and other features fixed. Use distinct names, such as `ridge_pooled_trade_only` and `ridge_pooled_trade_quotes`. The real development run supplies these matched comparisons with the `__no_quotes` suffix.
 3. **Pooled versus asset-specific training.** Compare separate models for each asset, a pooled model, and a pooled model with asset IDs and asset-specific normalization. Model names must reflect the actual training procedure.
 4. **Variation across assets, horizons, and times of day.** Report asset, horizon, and time-of-day results alongside aggregate metrics. P5 also reports results by market-volatility regime.
 

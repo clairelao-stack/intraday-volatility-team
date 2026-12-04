@@ -37,11 +37,10 @@ def load_data(features_path, splits_path):
     features["target_end"] = pd.to_datetime(
         features["target_end"], utc=True)
 
-feature_cols = [
-    col for col in features.columns
-    
-    if col.startswith("x_")  
-    and pd.api.types.is_numeric_dtype(features[col])
+    feature_cols = [
+        col for col in features.columns
+        if col.startswith("x_")
+        and pd.api.types.is_numeric_dtype(features[col])
     ]
 
     if not feature_cols:
@@ -154,6 +153,12 @@ class Preprocessor:
         self.mode = mode
 
     def fit(self, train):
+        # Fit time-of-day volume normalization on this training fold only.
+        self.volume_tod_stats = None
+        if "x_volume_tod_z" in self.feature_cols:
+            self.volume_tod_stats = train.groupby(
+                ["asset", "x_minute_of_day"])["x_trade_volume"].agg(["mean", "std", "count"])
+        train = self._fold_features(train)
         self.columns = [
             c for c in self.feature_cols
             if train[c].notna().any()]
@@ -190,6 +195,7 @@ class Preprocessor:
         return self
 
     def transform(self, data):
+        data = self._fold_features(data)
         X = data[self.columns].copy()
         X = X.fillna(self.medians)
         X = (X - self.means) / self.stds
@@ -210,6 +216,17 @@ class Preprocessor:
                 ).astype(float)
 
         return X.to_numpy(dtype=float)
+
+    def _fold_features(self, data):
+        if self.volume_tod_stats is None:
+            return data
+        data = data.copy()
+        keys = pd.MultiIndex.from_frame(data[["asset", "x_minute_of_day"]])
+        stats = self.volume_tod_stats.reindex(keys)
+        std = stats["std"].where((stats["count"] >= 5) & (stats["std"] > 0))
+        data["x_volume_tod_z"] = (
+            data["x_trade_volume"].to_numpy() - stats["mean"].to_numpy()) / std.to_numpy()
+        return data
 
 #3
 def temporal_cv(train):
@@ -478,18 +495,12 @@ def check_split(train, test, horizon, is_loao):
         if len(test_assets) != 1:
             raise ValueError("LOAO must omit exactly one asset.")
             
-    else:
-        train_end = train["timestamp"].max()
-        test_start = test["timestamp"].min()
-        gap = test_start - train_end
-
-        if gap < pd.Timedelta(minutes=horizon):
-            raise ValueError(
-                f"Insufficient temporal gap for H={horizon}.")
-
-        if train["target_end"].max() >= test_start:
-            raise ValueError(
-                "Training targets overlap evaluation period.")
+    train_end = train["timestamp"].max()
+    test_start = test["timestamp"].min()
+    if test_start - train_end < pd.Timedelta(minutes=horizon):
+        raise ValueError(f"Insufficient temporal gap for H={horizon}.")
+    if train["target_end"].max() >= test_start:
+        raise ValueError("Training targets overlap evaluation period.")
 
 
 #10
@@ -927,8 +938,7 @@ if __name__ == "__main__":
             "--demo and --placeholder cannot be used together")
 
     if ((args.demo or args.placeholder)
-        and (#args.classification
-            or args.no_quotes
+        and (args.no_quotes
             or args.loao_features_dir is not None)
     ):
 

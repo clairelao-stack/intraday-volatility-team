@@ -55,6 +55,16 @@ For multiple expanding windows, inner folds, or leave-one-asset-out (LOAO) split
 
 ## Check the setup
 
+To train P3/P4 and evaluate real regression predictions on the same three-asset development fixture used for integration:
+
+```bash
+python p5_real.py all
+```
+
+This writes to `results/p5_real/` and runs expanding-window, inner-fold, and LOAO evaluations, plus a quote-feature ablation for the expanding windows. `prepare` and `run` can be invoked separately. LOAO features are rebuilt excluding the held-out asset from the peer pool. Volume time-of-day normalization is fitted within each training fold and frozen for evaluation. The final-test partition is excluded from all training jobs.
+
+P3/P4 currently provide regression predictions only. Classification outputs remain empty with missing-probability notices; no placeholder probabilities are substituted. This run covers TSLA, NVDA, and AMZN with H=5/15/30, not the full 17-asset final study. Existing `results/p5_integration/` files remain explicitly labeled placeholder fixtures.
+
 ```bash
 # Small synthetic interface demos, including plots
 MPLCONFIGDIR=results/.matplotlib MPLBACKEND=Agg python main.py demo --plots
@@ -66,7 +76,7 @@ python p5_workflow.py placeholder
 python -m unittest discover -s tests -v
 ```
 
-The synthetic demo writes to `results/p5_demo/`; the placeholder workflow writes to `results/p5_integration/`. Neither provides model-performance evidence. P3/P4's production training entry points still raise `NotImplementedError`.
+The synthetic demo writes to `results/p5_demo/`; the placeholder workflow writes to `results/p5_integration/`. Neither provides model-performance evidence. P3/P4's default entry points now train regressors; use `p5_real.py` for the reproducible development experiment above.
 
 ## Evaluate a full-data handoff in smaller batches
 

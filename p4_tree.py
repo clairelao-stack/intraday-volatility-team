@@ -1,5 +1,6 @@
 """P4：XGBoost；--demo 是手工模拟预测，不会训练模型。"""
 import argparse
+import os
 from pathlib import Path
 from itertools import product
 
@@ -48,7 +49,7 @@ def create_xgb_model(params):
         
         tree_method="hist",
         random_state=RANDOM_STATE,
-        n_jobs=-1)
+        n_jobs=int(os.environ.get("INTRADAY_N_JOBS", "2")))
 
 #3
 def tune_xgb(train, feature_cols, mode):
@@ -291,7 +292,7 @@ def run(
         if not isinstance(fold_key, tuple):
             fold_key = (fold_key,)
         
-            metadata = dict(
+        metadata = dict(
             zip(group_cols, fold_key))
 
         print(f"\nProcessing fold: {metadata}")

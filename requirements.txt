@@ -1,4 +1,4 @@
-# 正式研究代码需要时再安装；--demo 不需要这些包。
+# Dependencies for training, evaluation, and demo entry points.
 numpy>=1.26,<3
 pandas>=2.2,<3
 scikit-learn>=1.4,<2

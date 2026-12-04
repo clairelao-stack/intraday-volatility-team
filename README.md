@@ -2,7 +2,7 @@
 
 **每人一个代码文件。先用 examples 中的模拟数据各自开工，之后换成真实输入。**
 
-P5 的验证与评估代码已实现；正式的数据处理、特征和模型仍由 P1–P4 实现。`--demo` 只是检查文件如何衔接，不能作为实验结果。
+P1/P2 数据与特征流程、P3/P4 回归模型和 P5 验证评估已实现。运行 `python p5_real.py all` 可训练真实模型并完成三资产开发集评估；使用方式见 [LOCAL_SETUP.md](LOCAL_SETUP.md)。分类模型和完整 17 资产最终实验尚未完成。`--demo` 只是检查文件如何衔接，不能作为实验结果。
 
 ## 1. 每个人负责什么
 
@@ -61,9 +61,9 @@ python p4_tree.py --demo
 python p5_validation_evaluation.py --demo
 ```
 
-每条都可以单独运行，使用 `examples/`，输出到 `data/demo_*.csv` 或 `results/demo_*.csv`。**不用先装研究依赖；demo 只用 Python 标准库。** 正式实现 pandas/sklearn/XGBoost 时，再执行 `python -m pip install -r requirements.txt`。
+每条都可以单独运行，使用 `examples/`，输出到 `data/demo_*.csv` 或 `results/demo_*.csv`。运行前执行 `python -m pip install -r requirements.txt` 安装依赖。
 
-P1–P4 继续在自己的 `.py` 按 `TODO` 实现正式流程。P5 通过 `python main.py p5 splits ...` 给出划分，通过 `python main.py p5 evaluate ...` 评估真实预测；先用 `--demo` 熟悉输入输出。
+各模块的正式运行参数可通过 `--help` 查看。P5 通过 `python main.py p5 splits ...` 给出划分，通过 `python main.py p5 evaluate ...` 评估真实预测；先用 `--demo` 熟悉输入输出。
 
 ## 5. 全组只记住这些规则
 
