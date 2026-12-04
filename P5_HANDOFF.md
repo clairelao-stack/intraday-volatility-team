@@ -8,7 +8,13 @@ P5 evaluates prediction files supplied by P3/P4. The placeholder workflow exerci
 
 Results are saved in `results/p5_real/{expanding,inner,loao}/evaluation/`, with predictions, training logs, selected hyperparameters, coefficients or feature importances in adjacent directories. `real_summary.json` records the experiment scope and model-source hashes. This is a genuine fit-and-predict development run over three assets, not a completed 17-asset final study.
 
-Current P3/P4 outputs have no `p_high`. P5 therefore reports real regression metrics and explicitly marks classification as unavailable. The old placeholder classification plots are not real results. Classification still requires trained classifiers and their probabilities to meet the full project requirements.
+`python p5_real.py classify` adds classification to an existing regression run. `all` and `run` also run this step automatically. It writes `predictions_*_classified.csv`, `classification_*_parameters.csv`, and `evaluation_classified/` for each scenario. `classification_summary.json` records scope, checks, and classification source hashes.
+
+The `p_high` column contains fitted probabilities: L2 logistic regression accompanies Ridge, L1 logistic regression accompanies Lasso, and an XGBoost classifier accompanies the XGBoost regressor. The `model` column retains the regression bundle name; `classifier` identifies the probability model. The historical baseline uses training-event prevalence, not a fitted classifier or a transformation of predicted RV.
+
+High-volatility labels use each training asset’s 90th-percentile RV for the current horizon. Unseen assets use the pooled training threshold, matching P5. Each inner CV fold refits its thresholds, imputation, scaling, and normalization before selecting hyperparameters by mean log loss. Logistic C values are 0.01, 0.1, 1, and 10; XGBoost uses the existing eight-combination grid. Single-class training sets use their empirical constant probability; parameter records identify this case for the final fit. No class balancing or post-hoc calibration is applied. P5 evaluates raw probability calibration using reliability bins, Brier score, and ECE, alongside PR-AUC and recall at 0.5.
+
+Classification covers the same expanding, inner, LOAO, and quote-ablation comparisons as regression. Original regression values are preserved by a one-to-one key join, with missing or extra probability keys rejected. The old placeholder classification plots remain synthetic fixtures.
 
 Some Lasso candidates in inner hyperparameter searches emit convergence warnings. Training logs retain these warnings; `linear_hyperparameters.csv` records convergence of the selected models after refitting. Candidate convergence should be addressed before treating this development run as a final model-selection study.
 

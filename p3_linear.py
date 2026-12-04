@@ -22,6 +22,12 @@ LASSO_ALPHAS = [0.0001, 0.001, 0.01, 0.1]
 #LOGISTIC_CS = [0.01, 0.1, 1, 10]
 N_SPLITS = 3
 
+
+def create_classifier(penalty, c):
+    """Probability model paired with Ridge (L2) or Lasso (L1)."""
+    return LogisticRegression(penalty=penalty, C=c, solver="liblinear",
+                              max_iter=10000, random_state=42)
+
 #1
 def load_data(features_path, splits_path):
 

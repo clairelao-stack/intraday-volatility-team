@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from sklearn.metrics import mean_squared_error
-from xgboost import XGBRegressor
+from xgboost import XGBRegressor, XGBClassifier
 
 from p5_validation_evaluation import PRED_COLUMNS
 from p3_linear import (
@@ -52,6 +52,12 @@ def create_xgb_model(params):
         n_jobs=int(os.environ.get("INTRADAY_N_JOBS", "2")))
 
 #3
+def create_classifier(params):
+    return XGBClassifier(**params, objective="binary:logistic", eval_metric="logloss",
+                         tree_method="hist", subsample=0.8, colsample_bytree=0.8,
+                         random_state=42, n_jobs=int(os.environ.get("INTRADAY_N_JOBS", "2")))
+
+
 def tune_xgb(train, feature_cols, mode):
     param_names = list(PARAM_GRID.keys())
     combinations = [

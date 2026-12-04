@@ -1,4 +1,4 @@
-"""Train the real P3/P4 regressors on the development fixture and evaluate them."""
+"""Train real P3/P4 regression and classification models on the development fixture."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -103,7 +103,7 @@ def run(output):
         assert (audit.dropped_n == 0).all() and (audit.common_n == audit.eligible_n).all()
         summary[scenario] = {'evaluated_predictions': metadata['evaluated_n'],
                              'models': sorted(audit.model.unique()),
-                             'classification': 'unavailable: P3/P4 supply regressions only',
+                             'classification': 'See classification_summary.json for the separate classification run',
                              'test_unlocked': False}
     manifest = {'scope': 'Three-asset development fixture, not the full 17-asset final experiment',
                 'assets': ['TSLA', 'NVDA', 'AMZN'], 'horizons': [5, 15, 30],
@@ -112,12 +112,12 @@ def run(output):
                                   for name in ['p3_linear.py', 'p4_tree.py', 'p5_validation_evaluation.py']},
                 'results': summary}
     (output / 'real_summary.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print('Real regression evaluation complete; classification remains unavailable.', flush=True)
+    print('Real regression evaluation complete; classification runs next.', flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('step', choices=['prepare', 'run', 'all'], default='all', nargs='?')
+    parser.add_argument('step', choices=['prepare', 'run', 'classify', 'all'], default='all', nargs='?')
     parser.add_argument('--output', type=Path, default=ROOT / 'results/p5_real')
     args = parser.parse_args()
     destination = args.output.resolve()
@@ -125,3 +125,6 @@ if __name__ == '__main__':
         prepare(destination)
     if args.step in ('run', 'all'):
         run(destination)
+    if args.step in ('classify', 'run', 'all'):
+        from p5_classification import run as classify
+        classify(destination)
