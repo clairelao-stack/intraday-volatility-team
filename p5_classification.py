@@ -95,22 +95,22 @@ def train_file(root, scenario, splits, family, no_quotes=False):
     directory = root / scenario / variant
     source = directory / f'predictions_{family}.csv'
     regression = pd.read_csv(source)
-    if not regression['split'].eq('validation').all():
+    if regression.empty or not regression['split'].eq('validation').all():
         raise ValueError('Classification development runner only permits validation predictions')
     regression['timestamp'] = pd.to_datetime(regression.timestamp, utc=True)
     data, features, _ = linear.load_data(root / 'features.csv', root / splits)
+    if data._role.eq("test").any():
+        raise ValueError("Classification development runner requires a split file without test rows")
     features = linear.select_features(features, no_quotes)
     outputs, fitted = [], []
     for (fold, horizon), subset in data.groupby(['fold', 'horizon'], sort=True):
         tr = subset.loc[subset._role == 'train']
         ev = subset.loc[subset._role == 'val']
-        if ev.empty:
-            continue
-        loao = set(tr.asset).isdisjoint(ev.asset)
+        loao = linear.is_loao_split(tr, ev, {"fold": fold})
         linear.check_split(tr, ev, int(horizon), loao)
         current_features = features
         if loao:
-            subset, current_features = tree.prepare_loao_features(
+            subset, current_features = linear.prepare_loao_features(
                 subset, features, next(iter(set(ev.asset))), root / 'loao_features')
             tr, ev = subset.loc[subset._role == 'train'], subset.loc[subset._role == 'val']
         if family == 'linear':

@@ -1,0 +1,181 @@
+"""Run the all-asset P1–P5 development study in fold/horizon batches."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from p5_real import ROOT, train_one
+
+import pandas as pd
+
+import p1_data
+import p2_features
+import p3_linear
+from p5_classification import train_file
+from p5_workflow import evaluate
+
+KEY = ['asset', 'timestamp', 'horizon']
+WINDOWS = {'may': ('2021-05-01', '2021-06-01'), 'june': ('2021-06-01', '2021-07-01')}
+POLICIES = {'strict': 0, 'relaxed': -1}
+
+
+def digest(path):
+    result = sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def split_batch(rows, window, horizon, held=None):
+    start, end = [pd.Timestamp(date, tz='America/New_York') for date in WINDOWS[window]]
+    rows = rows.loc[rows.horizon.eq(horizon)]
+    timestamp = pd.to_datetime(rows.timestamp, utc=True)
+    target_end = pd.to_datetime(rows.target_end, utc=True)
+    train = rows.loc[(timestamp <= start - pd.Timedelta(minutes=30)) & (target_end < start)]
+    validation = rows.loc[(timestamp >= start) & (timestamp < end) & (target_end < end)]
+    eligible, coverage = [], []
+    for asset in sorted(rows.asset.unique()):
+        asset_train = train.loc[train.asset.eq(asset)].copy()
+        asset_train.timestamp = pd.to_datetime(asset_train.timestamp, utc=True)
+        asset_train.target_end = pd.to_datetime(asset_train.target_end, utc=True)
+        n_val = int(validation.asset.eq(asset).sum())
+        # Require at least one usable purged CV fold for the separate asset model.
+        usable = asset_train.timestamp.nunique() >= 4 and next(
+            p3_linear.temporal_cv(asset_train), None) is not None
+        if n_val and usable:
+            eligible.append(asset)
+        coverage.append({'asset': asset, 'train_rows': len(asset_train),
+                         'validation_rows': n_val, 'per_asset_cv_eligible': usable,
+                         'included_in_comparison': bool(n_val and usable)})
+    if held is None:
+        validation = validation.loc[validation.asset.isin(eligible)]
+    else:
+        train = train.loc[train.asset.ne(held)]
+        validation = validation.loc[validation.asset.eq(held) & validation.asset.isin(eligible)]
+    if train.empty or validation.empty:
+        raise ValueError(f'No eligible comparison rows for {window}, H={horizon}, held={held}')
+    fold = window if held is None else f'{window}__loao_{held}'
+    split = pd.concat([train[KEY].assign(split='train'),
+                       validation[KEY].assign(split='validation')], ignore_index=True)
+    if split.duplicated(KEY).any():
+        raise ValueError('Duplicate asset/minute/horizon within a batch')
+    return split.assign(fold=fold), pd.DataFrame(coverage)
+
+
+def horizon_files(source, directory, horizons, columns=None):
+    paths = {h: directory / f'features_h{h}.csv' for h in horizons}
+    cutoff = pd.Timestamp(WINDOWS['june'][1], tz='America/New_York')
+    for chunk in pd.read_csv(source, chunksize=25000, usecols=columns):
+        chunk = chunk.loc[pd.to_datetime(chunk.timestamp, utc=True) < cutoff]
+        for h, path in paths.items():
+            chunk.loc[chunk.horizon.eq(h)].to_csv(path, mode='a', index=False, header=not path.exists())
+    return paths
+
+
+def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, held=None):
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'complete.json').unlink(missing_ok=True)
+    coverage.to_csv(output / 'coverage.csv', index=False)
+    split_path = output / 'splits.csv'
+    split.to_csv(split_path, index=False)
+    with TemporaryDirectory(dir=output) as directory:
+        work = Path(directory)
+        (work / 'features.csv').symlink_to(feature_file)
+        (work / 'splits.csv').symlink_to(split_path)
+        if held is not None and peer_file is not None:
+            peers = work / 'loao_features'
+            peers.mkdir()
+            (peers / f'features_exclude_{held}.csv').symlink_to(peer_file)
+        (work / scenario).symlink_to(output, target_is_directory=True)
+        predictions = []
+        for no_quotes in ([False, True] if scenario == 'expanding' else [False]):
+            for family in ('linear', 'tree'):
+                train_one(work, scenario, 'splits.csv', family, no_quotes)
+                predictions.append(train_file(work, scenario, 'splits.csv', family, no_quotes))
+        evaluate(feature_file, split_path, predictions, output / 'evaluation')
+    audit = pd.read_csv(output / 'evaluation/comparison_audit.csv')
+    metadata = json.loads((output / 'evaluation/metadata.json').read_text())
+    if (metadata['test_unlocked'] or metadata['synthetic_only']
+            or metadata['classification_models_missing_probabilities']
+            or not (audit.common_n.eq(audit.eligible_n) & audit.dropped_n.eq(0)).all()):
+        raise ValueError(f'P5 failed the probability or coverage audit: {output}')
+    (output / 'complete.json').write_text(json.dumps(metadata, indent=2) + '\n')
+
+
+def run(args):
+    output = args.output.resolve() / args.policy
+    output.mkdir(parents=True, exist_ok=True)
+    panel = output / 'panel.csv'
+    features = output / 'features.csv'
+    if args.features:
+        if not args.panel:
+            raise ValueError('Pass --panel with an existing --features file')
+        panel, features = args.panel.resolve(), args.features.resolve()
+    else:
+        if features.exists() or (panel.exists() and not args.panel):
+            raise ValueError('Prepared files already exist; pass them explicitly or change --output')
+        if args.panel:
+            panel = args.panel.resolve()
+        else:
+            p1_data.run(out_path=panel, max_missing=0 if args.policy == 'strict' else None)
+        p2_features.run(panel, features, model_ready=True)
+    manifest = {'policy': args.policy, 'max_missing': POLICIES[args.policy],
+                'panel': str(panel), 'panel_sha256': digest(panel),
+                'features': str(features), 'features_sha256': digest(features),
+                'windows': args.windows, 'horizons': args.horizons, 'stage': args.stage,
+                'final_test_locked': True}
+    manifest_path = output / 'inputs.json'
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text())
+        for key in ('panel_sha256', 'features_sha256'):
+            if previous[key] != manifest[key]:
+                raise ValueError('Input versions changed; choose a separate --output directory')
+    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+    columns = None if args.stage == 'run' else [*KEY, 'target_end']
+    with TemporaryDirectory(dir=output) as directory:
+        scratch = Path(directory)
+        base = horizon_files(features, scratch, args.horizons, columns)
+        held_tasks = {}
+        for h, path in base.items():
+            rows = pd.read_csv(path, usecols=[*KEY, 'target_end'])
+            if rows.asset.nunique() != 17:
+                raise ValueError(f'Full study requires 17 input assets at H={h}')
+            for window in args.windows:
+                splits, coverage = split_batch(rows, window, h)
+                target = output / 'expanding' / window / f'h{h}'
+                target.mkdir(parents=True, exist_ok=True)
+                coverage.to_csv(target / 'coverage.csv', index=False)
+                if args.stage == 'run':
+                    if 'expanding' in args.scenarios:
+                        run_batch(target, path, splits, 'expanding', coverage)
+                    if 'loao' in args.scenarios:
+                        for asset in coverage.loc[coverage.included_in_comparison, 'asset']:
+                            held_tasks.setdefault(asset, []).append((window, h))
+        for asset, tasks in held_tasks.items():
+            with TemporaryDirectory(dir=scratch) as directory:
+                peer_dir = Path(directory)
+                peer = peer_dir / 'peers.csv'
+                p2_features.run(panel, peer, model_ready=True, exclude_peer=asset)
+                by_horizon = horizon_files(peer, peer_dir, sorted({h for _, h in tasks}))
+                for window, h in tasks:
+                    rows = pd.read_csv(base[h], usecols=[*KEY, 'target_end'])
+                    splits, coverage = split_batch(rows, window, h, asset)
+                    run_batch(output / 'loao' / window / f'h{h}' / asset,
+                              base[h], splits, 'loao', coverage, by_horizon[h], asset)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=['coverage', 'run'])
+    parser.add_argument('--policy', choices=POLICIES, required=True)
+    parser.add_argument('--output', type=Path, default=ROOT / 'results/p5_full')
+    parser.add_argument('--panel', type=Path)
+    parser.add_argument('--features', type=Path)
+    parser.add_argument('--scenarios', nargs='+', choices=['expanding', 'loao'],
+                        default=['expanding', 'loao'])
+    parser.add_argument('--windows', nargs='+', choices=WINDOWS, default=list(WINDOWS))
+    parser.add_argument('--horizons', nargs='+', type=int, choices=p1_data.HORIZONS,
+                        default=list(p1_data.HORIZONS))
+    run(parser.parse_args())

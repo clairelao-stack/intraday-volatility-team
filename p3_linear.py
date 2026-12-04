@@ -7,7 +7,7 @@ import pandas as pd
 
 from sklearn.linear_model import Ridge, Lasso, LogisticRegression
 from sklearn.model_selection import TimeSeriesSplit
-from sklearn.metrics import mean_squared_error, log_loss
+from sklearn.metrics import mean_squared_error
 
 from p5_validation_evaluation import PRED_COLUMNS
 
@@ -481,6 +481,86 @@ def train_linear_models(
     return predictions, parameters, coefficients
 
 #9.
+def is_loao_split(train, evaluation, metadata):
+    experiment = " ".join(str(value).lower() for value in metadata.values())
+    return (set(train.asset).isdisjoint(evaluation.asset)
+            or any(marker in experiment for marker in ("loao", "leave_one", "leave-one")))
+
+
+def prepare_loao_features(
+    subset,
+    feature_cols,
+    heldout_asset,
+    loao_features_dir=None):
+
+    current_features = feature_cols.copy()
+
+    if loao_features_dir is None:
+        current_features = [
+            col for col in current_features
+
+            if not col.startswith("x_other_assets_")
+            and col != "x_volume_tod_z"]
+
+        print(
+            "Warning: Dedicated LOAO features not supplied. "
+            "Removing peer-dependent features and "
+            "volume TOD normalization.")
+
+        return subset, current_features
+
+    peer_path = (
+        Path(loao_features_dir)
+        / f"features_exclude_{heldout_asset}.csv")
+
+    if not peer_path.exists():
+        raise FileNotFoundError(
+            f"Missing LOAO features: {peer_path}")
+
+    peer_data = pd.read_csv(
+        peer_path,
+        usecols=[
+            *KEY,
+            *current_features])
+
+    peer_data["asset"] = (
+        peer_data["asset"].astype(str))
+
+    peer_data["timestamp"] = pd.to_datetime(
+        peer_data["timestamp"],
+        utc=True)
+
+    peer_data["horizon"] = (
+        peer_data["horizon"].astype(int))
+
+    peer_data[current_features] = (
+        peer_data[current_features]
+
+        .replace(
+            [np.inf, -np.inf],
+            np.nan)
+    )
+
+    subset = subset.drop(
+        columns=current_features
+
+    ).merge(
+        peer_data,
+        on=KEY,
+        how="left",
+        validate="one_to_one",
+        indicator=True)
+
+    if (subset["_merge"] != "both").any():
+        raise ValueError(
+            "LOAO feature keys do not match.")
+
+    subset = subset.drop(columns="_merge")
+    print(f"Using P2 LOAO features: {peer_path}")
+
+    return subset, current_features
+
+
 def check_split(train, test, horizon, is_loao):
     if train.empty or test.empty:
         raise ValueError("Empty training or evaluation set.")
@@ -627,26 +707,9 @@ def run(
                     f"Missing training or evaluation rows: "
                     f"{metadata}, H={horizon}")
 
-            train_assets = set(train["asset"])
             test_assets = set(evaluation["asset"])
 
-            experiment_name = " ".join(
-                str(value).lower()
-                for value in metadata.values())
-
-            is_loao = (
-                train_assets.isdisjoint(test_assets)
-
-                or any(
-                    name in experiment_name
-
-                    for name in [
-                        "loao",
-                        "leave_one",
-                        "leave-one"
-                    ]
-                )
-            )
+            is_loao = is_loao_split(train, evaluation, metadata)
 
             check_split(
                 train,
@@ -662,81 +725,10 @@ def run(
                 print(
                     f"Held-out asset: {heldout_asset}")
 
-                if loao_features_dir is not None:
-                    
-                    peer_path = (
-                        Path(loao_features_dir)
-                        / f"features_exclude_{heldout_asset}.csv"
-                    )
-
-                    if not peer_path.exists():
-                        raise FileNotFoundError(
-                            f"Missing LOAO features: {peer_path}")
-
-                    peer_data = pd.read_csv(
-                        peer_path,
-                        usecols=[
-                            *KEY,
-                            *current_features
-                        ])
-
-                    peer_data["asset"] = (
-                        peer_data["asset"].astype(str))
-
-                    peer_data["timestamp"] = pd.to_datetime(
-                        peer_data["timestamp"],
-                        utc=True)
-
-                    peer_data["horizon"] = (
-                        peer_data["horizon"].astype(int))
-
-                    peer_data[current_features] = (
-                        peer_data[current_features]
-
-                        .replace(
-                            [np.inf, -np.inf],
-                            np.nan)
-                    )
-
-                    subset = subset.drop(
-                        columns=current_features
-                        
-                    ).merge(
-                        peer_data,
-                        on=KEY,
-                        how="left",
-                        validate="one_to_one",
-                        indicator=True
-                    )
-
-                    if (subset["_merge"] != "both").any():
-                        raise ValueError(
-                            "LOAO feature keys do not match.")
-
-                    subset = subset.drop(columns="_merge")
-                    train = subset[
-                        subset["_role"] == "train"]
-
-                    evaluation = subset[
-                        subset["_role"].isin(["val", "test"])]
-
-                    print(
-                        f"Using P2 LOAO features: {peer_path}")
-
-                else:
-                    current_features = [
-                        col for col in current_features
-
-                        if not col.startswith(
-                            "x_other_assets_")
-
-                        and col != "x_volume_tod_z"
-                    ]
-
-                    print(
-                        "Warning: Dedicated LOAO features "
-                        "not supplied. Removing peer-dependent "
-                        "features and volume TOD normalization.")
+                subset, current_features = prepare_loao_features(
+                    subset, current_features, heldout_asset, loao_features_dir)
+                train = subset.loc[subset["_role"] == "train"]
+                evaluation = subset.loc[subset["_role"].isin(["val", "test"])]
 
             all_predictions.append(
                 historical_baseline(evaluation))

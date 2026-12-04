@@ -24,7 +24,7 @@ python main.py features --model-ready
 python p5_local.py all
 ```
 
-Skip data reconstruction if the outputs already exist and the inputs and processing code have not changed.
+Reuse existing outputs only if they match the intended inputs and label policy. P1 currently defaults to allowing missing minutes in label windows. To reproduce data prepared with the earlier strict policy, pass `--max-missing 0` to P1. Rebuild P2 features and P5 splits together if the policy changes.
 
 | Output | Purpose |
 | --- | --- |
@@ -91,3 +91,39 @@ MPLCONFIGDIR=results/.matplotlib MPLBACKEND=Agg python main.py p5 evaluate \
 ```
 
 See [P5_HANDOFF.md](P5_HANDOFF.md) for classification probabilities, LOAO requirements, and final-test handling.
+
+## Full 17-asset development study
+
+Use the strict label policy for the main study. The May and June validation
+windows use a global 30-minute purge. The July final test remains locked.
+The all-asset command writes separate fold and horizon batches and runs
+regression, classification, and P5 evaluation. Expanding batches compare
+matched quote ablations. LOAO batches regenerate features excluding the
+held-out asset from the peer inputs. Hyperparameter selection uses purged
+inner CV within each batch's training data.
+
+Reuse the verified strict data preparation outputs:
+
+```bash
+python p5_full.py coverage --policy strict --panel data/panel.csv --features data/features.csv
+python p5_full.py run --policy strict --panel data/panel.csv --features data/features.csv
+```
+
+Reuse the rebuilt relaxed P1 panel and build its matching P2 features:
+
+```bash
+python p5_full.py run --policy relaxed --panel results/label_policy/panel_relaxed.csv
+```
+
+Omit both input flags to run P1 and P2 from the raw ZIP. If a run stops after preparation, supply the generated pair
+with `--panel` and `--features` on the next invocation. A reused pair must come
+from the same label policy. Input paths and hashes are recorded in
+`results/p5_full/<policy>/inputs.json`. Use `--windows`, `--horizons`, or
+`--scenarios` to select batches.
+
+Per-asset, pooled, and pooled-with-ID comparisons share validation samples.
+An asset must have validation rows and at least one usable purged training CV
+fold to enter that comparison. Its valid training rows can still contribute
+to pooled fits. Batch coverage files record exclusions, including TGP at
+H=30 under the strict policy. Each successful batch writes
+`evaluation/` and `complete.json` with the audited results.
