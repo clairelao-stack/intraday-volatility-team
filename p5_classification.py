@@ -58,17 +58,19 @@ def fit_probability(family, params, x, y, evaluation):
 
 def train_probability(train, evaluation, features, mode, family):
     grid = candidates(family)
+    if linear.fixed_pooled_profile():
+        grid = [tree.FIXED_XGB.copy() if family == "xgboost" else {"C": 0.1}]
     scores = [[] for _ in grid]
-    for inner_train, inner_val in linear.temporal_cv(train):
+    for inner_train, inner_val in ([] if linear.fixed_pooled_profile() else linear.temporal_cv(train)):
         prep = linear.Preprocessor(features, mode).fit(inner_train)
         x, v = prep.transform(inner_train), prep.transform(inner_val)
         y, truth = labels(inner_train, inner_train), labels(inner_train, inner_val)
         for i, params in enumerate(grid):
             probability = fit_probability(family, params, x, y, v)
             scores[i].append(log_loss(truth, probability, labels=[0, 1]))
-    if not scores[0]:
+    if not scores[0] and not linear.fixed_pooled_profile():
         raise ValueError('No usable inner folds for classification')
-    best = min(range(len(grid)), key=lambda i: np.mean(scores[i]))
+    best = min(range(len(grid)), key=lambda i: np.mean(scores[i])) if scores[0] else 0
     prep = linear.Preprocessor(features, mode).fit(train)
     y = labels(train, train)
     probability = fit_probability(family, grid[best], prep.transform(train), y,
@@ -76,7 +78,7 @@ def train_probability(train, evaluation, features, mode, family):
     if not (np.isfinite(probability).all() and ((probability >= 0) & (probability <= 1)).all()):
         raise ValueError('Invalid classifier probabilities')
     return probability, {'parameters': json.dumps(grid[best], sort_keys=True),
-                         'inner_log_loss': float(np.mean(scores[best])),
+                         'inner_log_loss': float(np.mean(scores[best])) if scores[best] else None,
                          'inner_folds': len(scores[best]), 'n_train': len(train),
                          'n_validation': len(evaluation), 'train_positives': int(y.sum()),
                          'constant_single_class': len(np.unique(y)) == 1}
@@ -127,7 +129,7 @@ def train_file(root, scenario, splits, family, no_quotes=False):
             baseline['classifier'] = 'training_prevalence'
             baseline['high_vol_threshold'] = thresholds(tr, ev)
             outputs.append(baseline)
-        for mode in linear.MODES:
+        for mode in linear.training_modes():
             if loao and mode == 'per_asset':
                 continue
             tasks = [(asset, tr.loc[tr.asset == asset], group)

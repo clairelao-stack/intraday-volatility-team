@@ -1,5 +1,6 @@
 """P3：历史基线 / Ridge / Lasso；--demo 是手工模拟预测，不会训练模型。"""
 import argparse
+import os
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +28,14 @@ def create_classifier(penalty, c):
     """Probability model paired with Ridge (L2) or Lasso (L1)."""
     return LogisticRegression(penalty=penalty, C=c, solver="liblinear",
                               max_iter=10000, random_state=42)
+
+def fixed_pooled_profile():
+    return os.environ.get("INTRADAY_PROFILE") == "fixed-pooled"
+
+
+def training_modes():
+    return ["pooled"] if fixed_pooled_profile() else MODES
+
 
 #1
 def load_data(features_path, splits_path):
@@ -275,6 +284,8 @@ def create_model(model_name, alpha):
     raise ValueError(f"Unknown model: {model_name}")
 
 def tune_alpha(train, feature_cols, mode):
+    if fixed_pooled_profile():
+        return {"ridge": 10, "lasso": 0.1}
     grids = {
         "ridge": RIDGE_ALPHAS,
         "lasso": LASSO_ALPHAS}
@@ -736,7 +747,7 @@ def run(
             #if classification:
                 #threshold = train["rv"].quantile(0.9)
 
-            for mode in MODES:
+            for mode in training_modes():
                 if is_loao and mode == "per_asset":
                     continue
 

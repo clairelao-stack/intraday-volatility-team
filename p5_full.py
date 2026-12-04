@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -28,7 +29,7 @@ def digest(path):
     return result.hexdigest()
 
 
-def split_batch(rows, window, horizon, held=None):
+def split_batch(rows, window, horizon, held=None, train_stride=1):
     start, end = [pd.Timestamp(date, tz='America/New_York') for date in WINDOWS[window]]
     rows = rows.loc[rows.horizon.eq(horizon)]
     timestamp = pd.to_datetime(rows.timestamp, utc=True)
@@ -54,6 +55,16 @@ def split_batch(rows, window, horizon, held=None):
     else:
         train = train.loc[train.asset.ne(held)]
         validation = validation.loc[validation.asset.eq(held) & validation.asset.isin(eligible)]
+    if train_stride > 1:
+        minutes = pd.to_datetime(train.timestamp, utc=True).dt.minute
+        sampled = train.loc[minutes.mod(train_stride).eq(0)]
+        if held is not None:
+            # Keep thin assets represented in the remaining training universe.
+            missing = train.loc[~train.asset.isin(sampled.asset)]
+            sampled = pd.concat([sampled, missing.sort_values('timestamp').drop_duplicates('asset')])
+        train = sampled
+    coverage = pd.DataFrame(coverage)
+    coverage['selected_train_rows'] = coverage.asset.map(train.groupby('asset').size()).fillna(0).astype(int)
     if train.empty or validation.empty:
         raise ValueError(f'No eligible comparison rows for {window}, H={horizon}, held={held}')
     fold = window if held is None else f'{window}__loao_{held}'
@@ -61,7 +72,7 @@ def split_batch(rows, window, horizon, held=None):
                        validation[KEY].assign(split='validation')], ignore_index=True)
     if split.duplicated(KEY).any():
         raise ValueError('Duplicate asset/minute/horizon within a batch')
-    return split.assign(fold=fold), pd.DataFrame(coverage)
+    return split.assign(fold=fold), coverage
 
 
 def horizon_files(source, directory, horizons, columns=None):
@@ -105,6 +116,7 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
 
 
 def run(args):
+    os.environ["INTRADAY_PROFILE"] = args.profile
     output = args.output.resolve() / args.policy
     output.mkdir(parents=True, exist_ok=True)
     panel = output / 'panel.csv'
@@ -125,12 +137,14 @@ def run(args):
                 'panel': str(panel), 'panel_sha256': digest(panel),
                 'features': str(features), 'features_sha256': digest(features),
                 'windows': args.windows, 'horizons': args.horizons, 'stage': args.stage,
+                'profile': args.profile, 'train_stride': args.train_stride,
+                'held_assets': args.held_assets,
                 'final_test_locked': True}
     manifest_path = output / 'inputs.json'
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text())
-        for key in ('panel_sha256', 'features_sha256'):
-            if previous[key] != manifest[key]:
+        for key in ('panel_sha256', 'features_sha256', 'profile', 'train_stride'):
+            if previous.get(key, 1 if key == "train_stride" else "full") != manifest[key]:
                 raise ValueError('Input versions changed; choose a separate --output directory')
     manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
     columns = None if args.stage == 'run' else [*KEY, 'target_end']
@@ -143,7 +157,7 @@ def run(args):
             if rows.asset.nunique() != 17:
                 raise ValueError(f'Full study requires 17 input assets at H={h}')
             for window in args.windows:
-                splits, coverage = split_batch(rows, window, h)
+                splits, coverage = split_batch(rows, window, h, train_stride=args.train_stride)
                 target = output / 'expanding' / window / f'h{h}'
                 target.mkdir(parents=True, exist_ok=True)
                 coverage.to_csv(target / 'coverage.csv', index=False)
@@ -152,16 +166,25 @@ def run(args):
                         run_batch(target, path, splits, 'expanding', coverage)
                     if 'loao' in args.scenarios:
                         for asset in coverage.loc[coverage.included_in_comparison, 'asset']:
-                            held_tasks.setdefault(asset, []).append((window, h))
+                            if not args.held_assets or asset in args.held_assets:
+                                held_tasks.setdefault(asset, []).append((window, h))
+        if args.held_assets and set(args.held_assets) - held_tasks.keys():
+            raise ValueError(f'Ineligible held-out assets: {sorted(set(args.held_assets) - held_tasks.keys())}')
+        peer_panel = scratch / 'peer_panel.csv'
+        if held_tasks:
+            cutoff = pd.Timestamp(WINDOWS['june'][1], tz='America/New_York')
+            for chunk in pd.read_csv(panel, chunksize=50000, dtype={'target_end': 'string'}):
+                selected = chunk.horizon.isin(args.horizons) & (pd.to_datetime(chunk.timestamp, utc=True) < cutoff)
+                chunk.loc[selected].to_csv(peer_panel, index=False, mode='a', header=not peer_panel.exists())
         for asset, tasks in held_tasks.items():
             with TemporaryDirectory(dir=scratch) as directory:
                 peer_dir = Path(directory)
                 peer = peer_dir / 'peers.csv'
-                p2_features.run(panel, peer, model_ready=True, exclude_peer=asset)
+                p2_features.run(peer_panel, peer, model_ready=True, exclude_peer=asset)
                 by_horizon = horizon_files(peer, peer_dir, sorted({h for _, h in tasks}))
                 for window, h in tasks:
                     rows = pd.read_csv(base[h], usecols=[*KEY, 'target_end'])
-                    splits, coverage = split_batch(rows, window, h, asset)
+                    splits, coverage = split_batch(rows, window, h, asset, args.train_stride)
                     run_batch(output / 'loao' / window / f'h{h}' / asset,
                               base[h], splits, 'loao', coverage, by_horizon[h], asset)
 
@@ -169,13 +192,21 @@ def run(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['coverage', 'run'])
+    parser.add_argument('--train-stride', type=int, choices=[1, 2, 5, 10, 15], default=1)
+    parser.add_argument('--profile', choices=['full', 'fixed-pooled'], default='full')
     parser.add_argument('--policy', choices=POLICIES, required=True)
     parser.add_argument('--output', type=Path, default=ROOT / 'results/p5_full')
     parser.add_argument('--panel', type=Path)
     parser.add_argument('--features', type=Path)
     parser.add_argument('--scenarios', nargs='+', choices=['expanding', 'loao'],
                         default=['expanding', 'loao'])
+    parser.add_argument('--held-assets', nargs='+', help='Restrict LOAO to these held-out assets')
     parser.add_argument('--windows', nargs='+', choices=WINDOWS, default=list(WINDOWS))
     parser.add_argument('--horizons', nargs='+', type=int, choices=p1_data.HORIZONS,
                         default=list(p1_data.HORIZONS))
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.train_stride != 1 and args.profile != "fixed-pooled":
+        parser.error("--train-stride requires --profile fixed-pooled")
+    if args.held_assets and (args.stage != 'run' or 'loao' not in args.scenarios):
+        parser.error('--held-assets requires a LOAO run')
+    run(args)

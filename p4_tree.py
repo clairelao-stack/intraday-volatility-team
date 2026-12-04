@@ -17,6 +17,8 @@ from p3_linear import (
     temporal_cv,
     prediction_frame,
     check_split,
+    fixed_pooled_profile,
+    training_modes,
     is_loao_split,
     prepare_loao_features,
     select_features)
@@ -26,7 +28,6 @@ from p1_data import HORIZONS
 ROOT = Path(__file__).resolve().parent
 PREDICTION_COLUMNS = PRED_COLUMNS.copy()
 KEY = ["asset", "timestamp", "horizon"]
-MODES = ["per_asset", "pooled", "pooled_id"]
 RANDOM_STATE = 42
 PARAM_GRID = {
     "n_estimators": [100, 300],
@@ -60,7 +61,12 @@ def create_classifier(params):
                          random_state=42, n_jobs=int(os.environ.get("INTRADAY_N_JOBS", "2")))
 
 
+FIXED_XGB = {"n_estimators": 100, "max_depth": 3, "learning_rate": 0.1}
+
+
 def tune_xgb(train, feature_cols, mode):
+    if fixed_pooled_profile():
+        return FIXED_XGB.copy()
     param_names = list(PARAM_GRID.keys())
     combinations = [
         dict(zip(param_names, values))
@@ -280,7 +286,7 @@ def run(
                 evaluation = subset[
                     subset["_role"].isin(["val", "test"])]
 
-            for mode in MODES:
+            for mode in training_modes():
                 if is_loao and mode == "per_asset":
                     continue
 

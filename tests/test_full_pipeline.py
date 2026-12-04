@@ -3,6 +3,7 @@ import unittest
 import pandas as pd
 
 from p5_full import split_batch
+from p5_sensitivity import compare
 
 
 class FullStudySplitTests(unittest.TestCase):
@@ -15,7 +16,8 @@ class FullStudySplitTests(unittest.TestCase):
         for asset in ('A', 'B'):
             for day in range(1, 9):
                 add(asset, f'2021-05-{day:02d} 15:00')
-            add(asset, '2021-06-02 15:00')
+            add(asset, '2021-05-09 15:01')
+            add(asset, '2021-06-02 15:01')
             add(asset, '2021-07-02 15:00')
         add('TGP', '2021-05-03 15:00')
         add('TGP', '2021-06-02 15:00')
@@ -27,6 +29,28 @@ class FullStudySplitTests(unittest.TestCase):
         self.assertFalse(coverage.set_index('asset').loc['TGP', 'included_in_comparison'])
         self.assertLess(split.timestamp.max(), pd.Timestamp('2021-07-01T04:00Z'))
         self.assertNotIn(pd.Timestamp('2021-06-01T03:30Z'), set(split.timestamp))
+        sampled, sample_coverage = split_batch(data, 'june', 30, train_stride=10)
+        self.assertTrue(sampled.loc[sampled.split.eq('train'), 'timestamp'].dt.minute.eq(0).all())
+        pd.testing.assert_series_equal(
+            sampled.loc[sampled.split.eq('validation'), 'timestamp'].reset_index(drop=True),
+            split.loc[split.split.eq('validation'), 'timestamp'].reset_index(drop=True))
+        self.assertEqual(sample_coverage.set_index('asset').loc['A', 'selected_train_rows'], 8)
         held, _ = split_batch(data, 'june', 30, held='A')
         self.assertEqual(set(held.loc[held.split.eq('validation'), 'asset']), {'A'})
         self.assertNotIn('A', set(held.loc[held.split.eq('train'), 'asset']))
+
+    def test_sensitivity_matches_validation_keys_and_uses_strict_event(self):
+        columns = ['fold', 'split', 'asset', 'timestamp', 'horizon', 'model',
+                   'y_log', 'y_pred_log', 'p_high', 'high_vol_threshold']
+        strict = pd.DataFrame([
+            ['june', 'validation', 'A', '2021-06-02T15:00:00Z', 30, 'ridge', -3., -3., .9, .02],
+            ['june', 'validation', 'A', '2021-06-02T15:01:00Z', 30, 'ridge', -5., -5., .1, .02],
+        ], columns=columns)
+        relaxed = strict.copy()
+        relaxed['high_vol_threshold'] = 1.
+        relaxed.loc[2] = relaxed.loc[0]
+        relaxed.loc[2, 'asset'] = 'TGP'
+        row = compare(strict, relaxed).iloc[0]
+        self.assertEqual(row.common_rows, 2)
+        self.assertEqual(row.relaxed_rows, 3)
+        self.assertEqual(row.relaxed_ap_at_strict_event, 1.)
