@@ -1,12 +1,10 @@
 """P4：XGBoost；--demo 是手工模拟预测，不会训练模型。"""
 import argparse
-import csv
-import math
 from pathlib import Path
+from p5_validation_evaluation import PRED_COLUMNS
 
 ROOT = Path(__file__).resolve().parent
-PREDICTION_COLUMNS = ["model", "fold", "split", "asset", "timestamp", "horizon",
-                      "target_end", "y_log", "y_pred_log", "baseline_pred_log"]
+PREDICTION_COLUMNS = PRED_COLUMNS.copy()
 
 def run():
     # 输入 data/features.csv + results/splits.csv，按键合并；不自己重新切分。
@@ -19,36 +17,22 @@ def run():
     raise NotImplementedError("P4 在这里实现真实模型；--demo 只是演示接口。")
 
 def demo():
-    with (ROOT / "examples/features.csv").open(newline="") as f:
-        features = list(csv.DictReader(f))
-    with (ROOT / "examples/splits.csv").open(newline="") as f:
-        splits = list(csv.DictReader(f))
-    key = lambda r: (r["asset"], r["timestamp"], r["horizon"])
-    lookup = {key(r): r for r in features}
-    output_rows = []
-    for split in splits:
-        if split["split"] != "validation":
-            continue  # demo 不打开最终 test，也不把训练预测当评估。
-        row = lookup[key(split)]
-        feature_columns = [column for column in row if column.startswith("x_")]
-        assert feature_columns and all(math.isfinite(float(row[column])) for column in feature_columns)
-        prediction = float(row["baseline_pred_log"]) + (-0.02)
-        output_rows.append({
-            "model": "DEMO_TREE", "fold": split["fold"], "split": split["split"],
-            **{column: row[column] for column in ["asset", "timestamp", "horizon", "target_end", "y_log", "baseline_pred_log"]},
-            "y_pred_log": prediction,
-        })
-    output = ROOT / "results/demo_predictions_tree.csv"
-    output.parent.mkdir(exist_ok=True)
-    with output.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=PREDICTION_COLUMNS)
-        writer.writeheader()
-        writer.writerows(output_rows)
-    print(f"P4 合成接口演示：{len(output_rows)} 条手工模拟预测 → {output}")
-    print("没有训练 XGBoost；不要把这些预测当真实结果。")
+    from placeholder_predictions import demo as run_demo
+    run_demo("tree", ROOT, PREDICTION_COLUMNS)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--placeholder", action="store_true", help="输出 P5 联调占位预测，不训练模型")
+    parser.add_argument("--features", type=Path, default=ROOT / "data/features.csv")
+    parser.add_argument("--splits", type=Path, default=ROOT / "results/splits.csv")
+    parser.add_argument("--out", type=Path, default=ROOT / "results/placeholder/predictions_tree.csv")
     args = parser.parse_args()
-    demo() if args.demo else run()
+    if args.demo and args.placeholder:
+        parser.error("--demo 与 --placeholder 不能同时使用")
+    if args.placeholder:
+        from placeholder_predictions import run as placeholder
+        placeholder('tree', args.features, args.splits, args.out)
+    else:
+        demo() if args.demo else run()

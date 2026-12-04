@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import math
 import zipfile
 from pathlib import Path
 
@@ -18,12 +17,12 @@ ROOT = Path(__file__).resolve().parent
 # Settings
 SOURCE_TZ = "America/New_York"   # Time zone of the raw timestamps. The raw files carry no label; verified from the data:
                                  # before and after the DST switch (2021-03-14) the first trade bar of each day is 09:30,
-                                 # and volume peaks at the open and the close (see test_real_timezone in tests_p1.py)
+                                 # and volume peaks at the open and the close
 COMMON_TZ = "America/New_York"   # Time zone used internally (trading days, regular session)
 HORIZONS = (5, 15, 30)           # Forecast horizons H (minutes)
 EPS = 1e-8                       # y_log = log(rv + EPS)
-MAX_MISSING = 0                  # see --max-missing above
-INVALID_LABELS = "blank"         # see --invalid above
+MAX_MISSING = 0                  # CLI: --max-missing
+INVALID_LABELS = "blank"         # CLI: --invalid
 
 RTH_OPEN, RTH_CLOSE = "09:30", "16:00"          # Regular session: bar start time in [09:30, 16:00)
 OPEN_MIN, N_RTH_MIN = 9 * 60 + 30, 390          # Minute-of-day of the open; number of bars per trading day

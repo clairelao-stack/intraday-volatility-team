@@ -296,7 +296,7 @@ def classification_metrics(rows, probability_threshold=0.5, bins=10):
         raise ValueError("分类标签须精确为 0 或 1")
     labels = [int(y) for y in raw_labels]
     probabilities = [number(r["p_high"]) for r in rows]
-    if any(y not in (0,1) for y in labels) or any(not 0 <= p <= 1 for p in probabilities):
+    if any(not 0 <= p <= 1 for p in probabilities):
         raise ValueError("分类标签须为 0/1，p_high 须为 [0,1] 的概率")
     points = precision_recall_curve(labels, probabilities)
     ap = sum((b["recall"]-a["recall"])*b["precision"] for a,b in zip(points,points[1:])) if sum(labels) else None
@@ -488,9 +488,10 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
     for ax,metric,title in zip(axes,["rmse_log","qlike"],["RMSE on log RV (lower is better)","QLIKE on variance (lower is better)"]):
         ax.barh([name for name,_ in summaries],[m[metric] for _,m in summaries],color="#248d94")
         ax.set_title(title);ax.invert_yaxis();ax.grid(axis="x",alpha=.2)
-    fig.suptitle("Out-of-sample comparison — synthetic data" if all(r["model"].startswith("DEMO_") for r in rows) else "Out-of-sample comparison")
+    fig.suptitle("Placeholder predictions — integration only" if synthetic else "Out-of-sample comparison")
     fig.savefig(output/"model_comparison.png",dpi=160);plt.close(fig)
-    fig,axes=plt.subplots(1,3,figsize=(15,4),layout="constrained")
+    model_count=len({row["model"] for row in rows})
+    fig,axes=plt.subplots(1,3,figsize=(15,4+.22*math.ceil(model_count/2)),layout="constrained")
     for ax,dimension in zip(axes,["asset","time_bucket","market_regime"]):
         grouped=defaultdict(list)
         for row in rows:
@@ -501,12 +502,13 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
             values=[regression_metrics(grouped[(model,label)],epsilon,variance_floor)["rmse_log"] if (model,label) in grouped else math.nan for label in labels]
             ax.plot(labels,values,marker="o",label=model)
         ax.set_title(f"RMSE by {dimension} (horizons pooled)");ax.tick_params(axis="x",labelrotation=45);ax.grid(alpha=.2)
-    axes[0].legend(fontsize=7)
-    fig.suptitle("Synthetic demo — grouped errors" if synthetic else f"{splits[0]} — grouped errors")
+    handles,labels=axes[0].get_legend_handles_labels()
+    fig.legend(handles,labels,loc="outside lower center",ncol=2,fontsize=7)
+    fig.suptitle("Placeholder predictions — grouped errors" if synthetic else f"{splits[0]} — grouped errors")
     fig.savefig(output/"group_comparison.png",dpi=160);plt.close(fig)
     eligible={key:sample for key,sample in groups.items() if all(r.get("p_high") not in (None,"") for r in sample)}
     if eligible:
-        fig,axes=plt.subplots(1,2,figsize=(12,5),layout="constrained")
+        fig,axes=plt.subplots(1,2,figsize=(15,5+.22*math.ceil(len(eligible)/3)),layout="constrained")
         for (model,horizon),sample in sorted(eligible.items()):
             _,binned,points=classification_metrics(sample,probability_threshold,bins)
             label=f"{model} / H={horizon}"
@@ -515,8 +517,9 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         axes[0].set(xlabel="Recall",ylabel="Precision",title="Precision–recall (AP convention)",xlim=(0,1),ylim=(0,1.02))
         axes[1].plot([0,1],[0,1],"k--",alpha=.5)
         axes[1].set(xlabel="Mean predicted probability",ylabel="Observed positive fraction",title="Calibration (diagnostic only)",xlim=(0,1),ylim=(0,1.02))
-        axes[0].legend(fontsize=7)
-        fig.suptitle("Synthetic demo — classification" if synthetic else f"{splits[0]} — classification")
+        handles,labels=axes[0].get_legend_handles_labels()
+        fig.legend(handles,labels,loc="outside lower center",ncol=3,fontsize=7)
+        fig.suptitle("Placeholder predictions — classification" if synthetic else f"{splits[0]} — classification")
         fig.savefig(output/"classification.png",dpi=160);plt.close(fig)
 
 
