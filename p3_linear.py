@@ -38,9 +38,11 @@ def load_data(features_path, splits_path):
         features["target_end"], utc=True)
 
 feature_cols = [
-        col for col in features.columns
-        if col.startswith("x_")
-        and pd.api.types.is_numeric_dtype(features[col])]
+    col for col in features.columns
+    
+    if col.startswith("x_")  
+    and pd.api.types.is_numeric_dtype(features[col])
+    ]
 
     if not feature_cols:
         raise ValueError("No numeric x_ features found.")
@@ -535,7 +537,7 @@ def run(
     features_path=None,
     splits_path=None,
     out_path=None,
-    classification=False,
+    #classification=False,
     no_quotes=False,
     loao_features_dir=None):
 
@@ -574,7 +576,7 @@ def run(
     all_predictions = []
     all_parameters = []
     all_coefficients = []
-    all_classification = []
+    #all_classification = []
 
     for fold_key, fold_data in data.groupby(
         group_cols,
@@ -722,8 +724,8 @@ def run(
             all_predictions.append(
                 historical_baseline(evaluation))
 
-            if classification:
-                threshold = train["rv"].quantile(0.9)
+            #if classification:
+                #threshold = train["rv"].quantile(0.9)
 
             for mode in MODES:
                 if is_loao and mode == "per_asset":
@@ -787,19 +789,19 @@ def run(
                         row.update(model_metadata)
                         all_coefficients.append(row)
 
-                    if classification:
-                        cls = train_classifier(
-                            tr,
-                            te,
-                            current_features,
-                            mode,
-                            threshold)
+                    #if classification:
+                        #cls = train_classifier(
+                            #tr,
+                            #te,
+                            #current_features,
+                            #mode,
+                            #threshold)
 
-                        for key, value in metadata.items():
-                            cls[key] = value
+                        #for key, value in metadata.items():
+                            #cls[key] = value
 
-                        cls["role"] = te["_role"].to_numpy()
-                        all_classification.append(cls)
+                        #cls["role"] = te["_role"].to_numpy()
+                        #all_classification.append(cls)
 
     if not all_predictions:
         raise ValueError(
@@ -842,19 +844,19 @@ def run(
         coefficient_path,
         index=False)
 
-    if classification and all_classification:
-        classification_path = (
-            out_path.parent
-            / "linear_classification.csv")
+    #if classification and all_classification:
+        #classification_path = (
+            #out_path.parent
+            #/ "linear_classification.csv")
 
-        pd.concat(
-            all_classification,
-            ignore_index=True
-        ).to_csv(
-            classification_path,
-            index=False)
+        #pd.concat(
+            #all_classification,
+            #ignore_index=True
+        #).to_csv(
+            #classification_path,
+            #index=False)
 
-        print(f"Classification: {classification_path}")
+        #print(f"Classification: {classification_path}")
 
     print("\nP3 completed successfully.")
     print(f"Predictions: {out_path}")
@@ -901,11 +903,11 @@ if __name__ == "__main__":
         type=Path,
         default=None)
 
-
-    parser.add_argument(
-        "--classification",
-        action="store_true",
-        help="Run high-volatility classification")
+    #parser.add_argument(
+        #"--classification",
+        #action="store_true",
+        #help="Run high-volatility classification")
+    
 
     parser.add_argument(
         "--no-quotes",
@@ -925,7 +927,7 @@ if __name__ == "__main__":
             "--demo and --placeholder cannot be used together")
 
     if ((args.demo or args.placeholder)
-        and (args.classification
+        and (#args.classification
             or args.no_quotes
             or args.loao_features_dir is not None)
     ):
@@ -954,6 +956,6 @@ if __name__ == "__main__":
             features_path=args.features,
             splits_path=args.splits,
             out_path=args.out,
-            classification=args.classification,
+            #classification=args.classification,
             no_quotes=args.no_quotes,
             loao_features_dir=args.loao_features_dir)
