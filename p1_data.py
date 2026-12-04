@@ -21,7 +21,7 @@ SOURCE_TZ = "America/New_York"   # Time zone of the raw timestamps. The raw file
 COMMON_TZ = "America/New_York"   # Time zone used internally (trading days, regular session)
 HORIZONS = (5, 15, 30)           # Forecast horizons H (minutes)
 EPS = 1e-8                       # y_log = log(rv + EPS)
-MAX_MISSING = 0                  # CLI: --max-missing
+MAX_MISSING = None                  # CLI: --max-missing
 INVALID_LABELS = "blank"         # CLI: --invalid
 
 RTH_OPEN, RTH_CLOSE = "09:30", "16:00"          # Regular session: bar start time in [09:30, 16:00)
@@ -332,9 +332,9 @@ if __name__ == "__main__":
     parser.add_argument("--zip", help="path to intraday.zip (default data/intraday.zip)")
     parser.add_argument("--out", help="output path (default data/panel.csv)")
     parser.add_argument("--assets", nargs="+", help="process only these assets, e.g. --assets TSLA NVDA")
-    parser.add_argument("--max-missing", type=int, default=MAX_MISSING,
+    parser.add_argument("--max-missing", type=int, default=-1 if MAX_MISSING is None else MAX_MISSING,
                         help="number of returns touching a no-trade minute allowed in a label window "
-                             "(default 0 = no missing minute allowed; -1 = no limit)")
+                             "(default -1 = no limit; 0 = no missing minute allowed)")
     parser.add_argument("--invalid", choices=["blank", "drop"], default=INVALID_LABELS,
                         help="rows with an invalid label: blank = keep and leave the labels empty (default), drop = delete")
     args = parser.parse_args()
