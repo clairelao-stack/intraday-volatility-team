@@ -4,6 +4,9 @@ Run after bar t has closed. Trailing windows include bar/return t and stay withi
 consecutive regular-session minutes. Compute features on the full P1 panel
 before any sample filtering. Use P1's default --invalid blank to retain minutes
 whose forward label is unavailable. x_past_log_rv carries P1's historical baseline.
+
+Run python main.py features --model-ready to export rows with both a valid
+forward label and a historical baseline for validation and model training.
 """
 import argparse
 import csv
