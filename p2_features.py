@@ -1,12 +1,8 @@
-"""P2 / Step 4 Predictor Construction from the cleaned minute panel.
+"""Build features from data/panel.csv and save them to data/features.csv.
 
-Run after bar t has closed. Trailing windows include bar/return t and stay within
-consecutive regular-session minutes. Compute features on the full P1 panel
-before any sample filtering. Use P1's default --invalid blank to retain minutes
-whose forward label is unavailable. x_past_log_rv carries P1's historical baseline.
-
-Run python main.py features --model-ready to export rows with both a valid
-forward label and a historical baseline for validation and model training.
+Keep blank labels in the P1 panel so those minutes can still be used as history.
+Features use data through the close of the current bar.
+Run python main.py features --model-ready to keep rows with a label and baseline.
 """
 import argparse
 import csv
@@ -15,7 +11,8 @@ from tempfile import TemporaryDirectory
 
 from p1_data import COMMON_TZ, HORIZONS, N_RTH_MIN, OPEN_MIN
 
-try:  # The repository's --demo mode also runs without research dependencies.
+# The demo works without NumPy and pandas.
+try:
     import numpy as np
     import pandas as pd
 except ImportError:
@@ -38,7 +35,7 @@ def read_panel(path):
     columns = pd.read_csv(path, nrows=0).columns
     missing = set(required) - set(columns)
     if missing:
-        raise ValueError(f"panel.csv 缺少列：{', '.join(sorted(missing))}")
+        raise ValueError(f"Missing columns in panel.csv: {', '.join(sorted(missing))}")
     metadata = [*KEY, *LABELS]
     if "session_close" in columns:
         metadata.append("session_close")
@@ -48,32 +45,32 @@ def read_panel(path):
     panel = pd.read_csv(path, usecols=[*metadata, *BAR_COLUMNS], dtype=dtypes,
                         keep_default_na=False, na_values=[""], float_precision="round_trip")
     if panel.empty or panel["asset"].str.strip().fillna("").eq("").any():
-        raise ValueError("panel.csv 必须有数据且 asset 不能为空")
+        raise ValueError("panel.csv must contain rows with nonempty asset names")
     if not panel["horizon"].isin(HORIZONS).all():
-        raise ValueError("horizon 只能是 5、15 或 30")
+        raise ValueError("horizon must be 5, 15, or 30")
     panel["horizon"] = panel["horizon"].astype("int8")
     if not panel["timestamp"].str.contains(r"(?:Z|[+-]\d{2}:?\d{2})$", na=False).all():
-        raise ValueError("timestamp 必须带时区，例如 2021-03-01T15:00:00+00:00")
+        raise ValueError("timestamp must include a time zone, for example 2021-03-01T15:00:00+00:00")
     panel["timestamp"] = pd.to_datetime(panel["timestamp"], format="ISO8601", utc=True)
     local = pd.DatetimeIndex(panel["timestamp"].unique()).tz_convert(COMMON_TZ)
     minute = local.hour * 60 + local.minute
     if ((minute < OPEN_MIN) | (minute >= OPEN_MIN + N_RTH_MIN) | (local.dayofweek >= 5)).any():
-        raise ValueError("panel.csv 必须使用纽约常规交易时段的分钟 bar")
+        raise ValueError("panel.csv must contain bars from regular New York trading hours")
     if (local != local.floor("min")).any() or panel.duplicated(KEY).any():
-        raise ValueError("timestamp 必须落在整分钟，且 (asset, timestamp, horizon) 必须唯一")
+        raise ValueError("Timestamps must be on whole minutes and (asset, timestamp, horizon) must be unique")
     return panel, metadata
 
 
 def minute_bars(rows):
-    # Horizons share the same observed bar, even if their labels differ or are blank.
+    # Each horizon repeats the same market bar.
     bars = rows[["timestamp", *BAR_COLUMNS]].drop_duplicates()
     if bars["timestamp"].duplicated().any():
-        raise ValueError(f"{rows['asset'].iloc[0]} 同一分钟在不同 horizon 中的 bar 值不一致")
+        raise ValueError(f"Bars for {rows['asset'].iloc[0]} differ across horizons at the same minute")
     return bars.set_index("timestamp").sort_index().replace([np.inf, -np.inf], np.nan)
 
 
 def trailing(values, segments, window):
-    """The segment index increments at a missing minute or a session boundary."""
+    """Use only full windows of consecutive minutes."""
     return values.groupby(segments, sort=False).rolling(window, min_periods=window)
 
 
@@ -91,6 +88,7 @@ def price_features(bars, segments, windows):
             recent_high = trailing(high, segments, window).max().droplevel(0)
             recent_low = trailing(low, segments, window).min().droplevel(0)
             columns[f"x_ret_{window}m"] = trailing(returns, segments, window).sum().droplevel(0)
+            # Realized volatility is the square root of the sum of squared returns.
             rv2 = trailing(squared, segments, window).sum().droplevel(0)
             columns[f"x_rv_{window}m"] = np.sqrt(rv2.clip(lower=0))
         columns[f"x_high_low_range_{window}m"] = np.log(recent_high / recent_low)
@@ -115,10 +113,11 @@ def activity_features(bars, segments, windows, minute_since_open):
         for name in activity:
             columns[f"x_{name}_sum_{window}m"] = totals[name]
             columns[f"x_{name}_mean_{window}m"] = totals[name] / window
+        # End the comparison window one bar before the current bar.
         previous_mean = (totals["trade_volume"] / window).groupby(segments, sort=False).shift()
         columns[f"x_volume_acceleration_{window}m"] = volume / previous_mean.where(previous_mean > 0) - 1
 
-    # As-of feature: same asset and NY clock minute on strictly earlier trading dates.
+    # Use the same clock minute on earlier days. Wait for five valid values.
     prior = volume.groupby(minute_since_open, sort=False).shift()
     history = prior.groupby(minute_since_open, sort=False).expanding(min_periods=MIN_VOLUME_HISTORY)
     average = history.mean().droplevel(0)
@@ -129,6 +128,7 @@ def activity_features(bars, segments, windows, minute_since_open):
 
 def quote_features(bars, segments, windows):
     bid, ask = bars["bid_close"], bars["ask_close"]
+    # Leave the midpoint blank if a price is missing or the bid exceeds the ask.
     midpoint = ((bid + ask) / 2).where((bid > 0) & (ask >= bid))
     spread = (ask - bid) / midpoint
     columns = {"x_relative_spread": spread,
@@ -153,7 +153,7 @@ def calendar_features(local):
     angle = 2 * np.pi * minute / N_RTH_MIN
     columns = {"x_minute_of_day": minute, "x_time_of_day_sin": np.sin(angle),
                "x_time_of_day_cos": np.cos(angle)}
-    # Monday is the reference category for a linear model with an intercept.
+    # Monday is the baseline, so it has no separate column.
     for day, name in enumerate(("tue", "wed", "thu", "fri"), start=1):
         columns[f"x_weekday_{name}"] = (local.dayofweek == day).astype("int8")
     return pd.DataFrame(columns, index=local.tz_convert("UTC"))
@@ -168,6 +168,7 @@ def market_totals(prepared, names, exclude_peer):
 def peer_features(price, market, names, include_self_in_market):
     sums, counts = (table.reindex(price.index) for table in market)
     if include_self_in_market:
+        # Remove this asset from both the sum and the count.
         own = price[list(names)]
         sums = sums - own.fillna(0)
         counts = counts - own.notna()
@@ -176,22 +177,23 @@ def peer_features(price, market, names, include_self_in_market):
 
 def run(panel_path=None, out_path=None, *, extra_windows=(), model_ready=False, exclude_peer=None):
     if pd is None:
-        raise ValueError("正式特征需要 pandas 和 NumPy，请运行 python -m pip install -r requirements.txt")
+        raise ValueError("Install NumPy and pandas with python -m pip install -r requirements.txt")
     panel_path = Path(panel_path or ROOT / "data/panel.csv")
     output = Path(out_path or ROOT / "data/features.csv")
     if panel_path.resolve() == output.resolve():
-        raise ValueError("输入 panel 与输出 features 必须是不同的文件")
+        raise ValueError("Input and output must be different files")
     if any(window < 2 or window >= N_RTH_MIN for window in extra_windows):
-        raise ValueError("额外窗口必须是 2 至 389 分钟")
+        raise ValueError("Extra windows must be between 2 and 389 minutes")
     windows = sorted(set(WINDOWS).union(extra_windows))
     panel, metadata = read_panel(panel_path)
     positions = panel.groupby("asset", sort=False).indices
     if exclude_peer is not None and (exclude_peer not in positions or len(positions) == 1):
-        raise ValueError("--exclude-peer 需要输入中的一个资产，且至少还有一个其他资产")
+        raise ValueError("--exclude-peer requires an asset in the panel and at least one other asset")
 
     prepared = {}
     for asset, indices in positions.items():
         bars = minute_bars(panel.iloc[indices])
+        # Start a new window after a time gap or overnight.
         segments = bars.index.to_series().diff().ne(pd.Timedelta(minutes=1)).cumsum()
         prepared[asset] = bars, segments, price_features(bars, segments, windows)
 
@@ -199,15 +201,16 @@ def run(panel_path=None, out_path=None, *, extra_windows=(), model_ready=False, 
     peer_names.update({f"x_rv_{window}m": f"x_other_assets_rv_{window}m" for window in windows})
     market = market_totals(prepared, peer_names, exclude_peer)
 
-    # P5's current CSV reader requires a realized label and comparable baseline.
+    # Use the full panel for history, then choose which rows to save.
     has_label = panel["target_end"].notna() & np.isfinite(panel[["rv", "y_log"]]).all(axis=1)
     has_baseline = np.isfinite(panel["baseline_pred_log"])
     eligible = has_label & has_baseline if model_ready else pd.Series(True, index=panel.index)
     if not eligible.any():
-        raise ValueError("没有同时具备有效标签和历史基线的样本")
+        raise ValueError("No rows have both a valid label and a historical baseline")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     compression = {"method": "gzip", "compresslevel": 3} if output.suffix == ".gz" else None
+    # Write to a temporary file so a failed run leaves the output intact.
     with TemporaryDirectory(dir=output.parent) as directory:
         temporary = Path(directory) / output.name
         first = True
@@ -226,6 +229,7 @@ def run(panel_path=None, out_path=None, *, extra_windows=(), model_ready=False, 
             features = pd.concat([price, activity, quotes, calendar, peers], axis=1)
             features = features.replace([np.inf, -np.inf], np.nan)
             result = rows.join(features, on="timestamp", validate="many_to_one")
+            # Keep the P1 baseline for this row's forecast horizon.
             result["x_past_log_rv"] = result["baseline_pred_log"]
             result["timestamp"] = result["timestamp"].dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
             other_features = [name for name in features if name not in EXAMPLE_FEATURES]
@@ -235,10 +239,10 @@ def run(panel_path=None, out_path=None, *, extra_windows=(), model_ready=False, 
             first = False
         temporary.replace(output)
 
-    print(f"P2 已写入 {eligible.sum():,} 行，{len(EXAMPLE_FEATURES) + len(other_features)} 个特征 → {output}")
+    print(f"P2 wrote {eligible.sum():,} rows and {len(EXAMPLE_FEATURES) + len(other_features)} features to {output}")
     if model_ready:
-        print(f"样本筛选：{(~has_label).sum():,} 行缺有效标签，"
-              f"{(has_label & ~has_baseline).sum():,} 行有标签但缺历史基线。")
+        print(f"Skipped {(~has_label).sum():,} rows without a valid label and "
+              f"{(has_label & ~has_baseline).sum():,} labeled rows without a baseline.")
 
 
 def demo():
@@ -252,18 +256,19 @@ def demo():
     output = ROOT / "data/demo_features.csv"
     output.parent.mkdir(exist_ok=True)
     output.write_text(source.read_text())
-    print(f"P2 合成数据接口演示：{len(features)} 行 → {output}")
-    print("演示读取已有合成特征；正式构造使用 data/panel.csv。")
+    print(f"P2 demo copied {len(features)} example rows to {output}")
+    print("Run without --demo to build features from data/panel.csv.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--demo", action="store_true")
-    parser.add_argument("--panel", type=Path, default=ROOT / "data/panel.csv", help="P1 的清洗面板")
-    parser.add_argument("--out", type=Path, default=ROOT / "data/features.csv", help="输出 CSV，可用 .csv.gz")
-    parser.add_argument("--extra-windows", type=int, nargs="+", default=(), help="额外的分钟窗口，默认已有 1/5/15/30")
-    parser.add_argument("--model-ready", action="store_true", help="交给 P5 时只保留有有效标签和基线的行")
-    parser.add_argument("--exclude-peer", help="留一资产实验中，排除该资产的同刻历史成交量标准分和参考池贡献")
+    parser.add_argument("--panel", type=Path, default=ROOT / "data/panel.csv", help="P1 input panel")
+    parser.add_argument("--out", type=Path, default=ROOT / "data/features.csv", help="Output CSV or .csv.gz file")
+    parser.add_argument("--extra-windows", type=int, nargs="+", default=(),
+                        help="Extra lookbacks in minutes. Defaults include 1, 5, 15, and 30.")
+    parser.add_argument("--model-ready", action="store_true", help="Keep rows with a valid label and baseline")
+    parser.add_argument("--exclude-peer", help="Leave this asset out of peer averages and omit its volume z-score")
     args = parser.parse_args()
     if args.demo:
         demo()
@@ -272,4 +277,4 @@ if __name__ == "__main__":
             run(args.panel, args.out, extra_windows=args.extra_windows,
                 model_ready=args.model_ready, exclude_peer=args.exclude_peer)
         except (FileNotFoundError, ValueError) as error:
-            parser.exit(2, f"P2 构造失败：{error}\n")
+            parser.exit(2, f"P2 failed: {error}\n")
