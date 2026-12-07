@@ -19,7 +19,7 @@ HORIZONS = [5, 15, 30]
 MODES = ["per_asset", "pooled", "pooled_id"]
 EPS = 1e-8
 RIDGE_ALPHAS = [0.1, 1, 10, 100, 1000]
-LASSO_ALPHAS = [0.0001, 0.001, 0.01, 0.1]
+LASSO_ALPHAS = [0.001, 0.01, 0.1]
 N_SPLITS = 3
 
 def fixed_pooled_profile():
@@ -188,8 +188,8 @@ class Preprocessor:
         X = X.fillna(self.medians)
 
         self.means = X.mean()
-
-        self.stds = X.std(ddof=0).replace(0, 1)
+        
+        self.stds = self._scale(X, self.means).fillna(1.0)
 
         self.asset_stats = {}
 
