@@ -22,14 +22,11 @@ RIDGE_ALPHAS = [0.1, 1, 10, 100, 1000]
 LASSO_ALPHAS = [0.0001, 0.001, 0.01, 0.1]
 N_SPLITS = 3
 
-
 def fixed_pooled_profile():
     return os.environ.get("INTRADAY_PROFILE") == "fixed-pooled"
 
-
 def training_modes():
     return ["pooled"] if fixed_pooled_profile() else MODES
-
 
 #1
 def load_data(features_path, splits_path):
@@ -161,6 +158,15 @@ class Preprocessor:
         self.feature_cols = feature_cols
         self.mode = mode
 
+    @staticmethod
+    def _scale(values, mean):
+        std = values.std(ddof=0)
+        tolerance = len(values) * np.finfo(float).eps * mean.abs()
+        return std.where(
+            np.isfinite(std)
+            & std.gt(tolerance)
+            & values.max().ne(values.min()))
+
     def fit(self, train):
         # Fit time-of-day volume normalization on this training fold only.
         self.volume_tod_stats = None
@@ -197,10 +203,14 @@ class Preprocessor:
                 
                 A = A.fillna(median)
                 mean = A.mean()
-                std = A.std(ddof=0).replace(0, 1)
-
+                std = self._scale(A, mean)
+                
+                use_asset_stats = std.notna()
                 self.asset_stats[asset] = (
-                    median, mean, std)
+                    median.where(use_asset_stats, self.medians),
+                    mean.where(use_asset_stats, self.means),
+                    std.fillna(self.stds),
+                )
         return self
 
     def transform(self, data):
@@ -749,9 +759,11 @@ def run(
                             train["asset"] == asset]
 
                         if train_asset.empty:
-
-                            raise ValueError(
-                                f"No training rows for {asset}")
+                            print(
+                                f"Warning: Skipping per_asset for {asset}, "
+                                f"H={horizon}, fold={metadata['fold']}: no training rows."
+                            )
+                            continue
 
                         tasks.append(
                             (asset, train_asset, test_asset))
