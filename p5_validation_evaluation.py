@@ -484,14 +484,30 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
     for row in rows:
         groups[(row["model"],int(row["horizon"]))].append(row)
     summaries=[(f"{model} / H={horizon}",regression_metrics(sample,epsilon,variance_floor)) for (model,horizon),sample in sorted(groups.items())]
-    fig,axes=plt.subplots(1,2,figsize=(12,max(4,len(summaries)*.35)),layout="constrained")
-    for ax,metric,title in zip(axes,["rmse_log","qlike"],["RMSE on log RV (lower is better)","QLIKE on variance (lower is better)"]):
-        ax.barh([name for name,_ in summaries],[m[metric] for _,m in summaries],color="#248d94")
-        ax.set_title(title);ax.invert_yaxis();ax.grid(axis="x",alpha=.2)
+    fig, axes = plt.subplots(1, 2, sharey=True, figsize=(12, max(4, len(summaries)*.35)), layout="constrained")
+    names = [name for name, _ in summaries]
+    rmse = [metrics["rmse_log"] for _, metrics in summaries]
+    qlike = [metrics["qlike"] for _, metrics in summaries]
+    axes[0].barh(names, rmse, color="#248d94")
+    axes[0].invert_yaxis()
+    axes[0].set_title("RMSE on log RV (lower is better)")
+    # Near-zero variance forecasts can make one QLIKE loss dwarf the others.
+    # Change only the display scale, never the values used in the CSV.
+    if min(qlike) > 0 and max(qlike) > 100 * min(qlike):
+        axes[1].scatter(qlike, names, color="#248d94")
+        axes[1].set_xscale("log")
+        axes[1].set_title("QLIKE (log scale, lower is better)")
+    else:
+        axes[1].barh(names, qlike, color="#248d94")
+        axes[1].set_title("QLIKE on variance (lower is better)")
+    for ax in axes:
+        ax.grid(axis="x", alpha=.2)
     fig.suptitle("Placeholder predictions — integration only" if synthetic else "Out-of-sample comparison")
     fig.savefig(output/"model_comparison.png",dpi=160);plt.close(fig)
     model_count=len({row["model"] for row in rows})
     fig,axes=plt.subplots(1,3,figsize=(15,4+.22*math.ceil(model_count/2)),layout="constrained")
+    horizons = sorted({int(row["horizon"]) for row in rows})
+    scope = f"H={horizons[0]} min" if len(horizons) == 1 else "horizons pooled"
     for ax,dimension in zip(axes,["asset","time_bucket","market_regime"]):
         grouped=defaultdict(list)
         for row in rows:
@@ -501,7 +517,9 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         for model in sorted({key[0] for key in grouped}):
             values=[regression_metrics(grouped[(model,label)],epsilon,variance_floor)["rmse_log"] if (model,label) in grouped else math.nan for label in labels]
             ax.plot(labels,values,marker="o",label=model)
-        ax.set_title(f"RMSE by {dimension} (horizons pooled)");ax.tick_params(axis="x",labelrotation=45);ax.grid(alpha=.2)
+        ax.set_title(f"RMSE by {dimension.replace('_', ' ')} ({scope})")
+        ax.tick_params(axis="x", labelrotation=45)
+        ax.grid(alpha=.2)
     handles,labels=axes[0].get_legend_handles_labels()
     fig.legend(handles,labels,loc="outside lower center",ncol=2,fontsize=7)
     fig.suptitle("Placeholder predictions — grouped errors" if synthetic else f"{splits[0]} — grouped errors")

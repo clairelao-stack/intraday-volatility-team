@@ -75,3 +75,19 @@ python p5_validation_evaluation.py --demo
 6. 真实 CSV、模型和大结果放在本地 `data/`、`results/`，这些文件默认不上传。`examples/` 是可上传的合成样本，别修改它们的接口。
 
 先用一个资产、H=5 跑通，再扩展；图表和报告等真实结果出来后一起整理。
+
+## 6. P5 怎么看结果
+
+用 `p5_full.py run` 跑完开发实验后，在项目目录执行下面这条命令。它只读已有的评分表，不会训练模型。
+
+```bash
+python p5_full.py summary --policy strict
+```
+
+打开 `results/p5_full/strict/summary.csv`。如果原来指定了 `--output`，汇总时用同一个目录。只收录通过检查的批次，缺少的月份或期限会显示在终端。旧版仅有回归的结果仍单独查看。
+
+1. 先看 `profile` 和 `train_stride`，确认训练方式和抽样间隔相同。
+2. 选同一实验（`scenario`）、月份或留出资产（`fold`）和预测分钟数（`horizon`）。`n` 是每个模型实际比较的样本数。
+3. 看回归误差 `rmse_log`，越小越好，`rmse_rank=1` 表示该组误差最低。分类另看 `pr_auc_ap` 和 `recall`，越大越好。对比带和不带 `__no_quotes` 后缀的同一模型，可以判断报价特征有没有帮助。
+
+想读代码时，先看 [p5_full.py](p5_full.py) 的 `time_rows`（按时间切分）、`split_batch`（选择资产）和 `summarize`（合并评分表）。普通比较需要每个资产能单独训练，留一资产实验（LOAO）用其他资产训练，所以留出的资产只要有验证记录就可以参与。指标公式和画图在 [p5_validation_evaluation.py](p5_validation_evaluation.py)。

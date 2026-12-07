@@ -13,7 +13,6 @@ import pandas as pd
 import p1_data
 import p2_features
 import p3_linear
-from p5_classification import train_file
 from p5_workflow import evaluate
 
 KEY = ['asset', 'timestamp', 'horizon']
@@ -29,14 +28,20 @@ def digest(path):
     return result.hexdigest()
 
 
-def split_batch(rows, window, horizon, held=None, train_stride=1):
+def time_rows(rows, window, horizon):
+    """Keep the same time boundaries for ordinary validation and LOAO."""
     start, end = [pd.Timestamp(date, tz='America/New_York') for date in WINDOWS[window]]
     rows = rows.loc[rows.horizon.eq(horizon)]
     timestamp = pd.to_datetime(rows.timestamp, utc=True)
     target_end = pd.to_datetime(rows.target_end, utc=True)
     train = rows.loc[(timestamp <= start - pd.Timedelta(minutes=30)) & (target_end < start)]
     validation = rows.loc[(timestamp >= start) & (timestamp < end) & (target_end < end)]
-    eligible, coverage = [], []
+    return train, validation
+
+
+def split_batch(rows, window, horizon, held=None, train_stride=1):
+    train, validation = time_rows(rows, window, horizon)
+    coverage = []
     for asset in sorted(rows.asset.unique()):
         asset_train = train.loc[train.asset.eq(asset)].copy()
         asset_train.timestamp = pd.to_datetime(asset_train.timestamp, utc=True)
@@ -45,16 +50,18 @@ def split_batch(rows, window, horizon, held=None, train_stride=1):
         # Require at least one usable purged CV fold for the separate asset model.
         usable = asset_train.timestamp.nunique() >= 4 and next(
             p3_linear.temporal_cv(asset_train), None) is not None
-        if n_val and usable:
-            eligible.append(asset)
         coverage.append({'asset': asset, 'train_rows': len(asset_train),
-                         'validation_rows': n_val, 'per_asset_cv_eligible': usable,
-                         'included_in_comparison': bool(n_val and usable)})
+                         'validation_rows': n_val, 'per_asset_cv_eligible': usable})
+    coverage = pd.DataFrame(coverage)
     if held is None:
+        # All three modes must be able to score the same assets.
+        eligible = coverage.loc[coverage.per_asset_cv_eligible, 'asset']
         validation = validation.loc[validation.asset.isin(eligible)]
     else:
+        # LOAO learns from other assets. The held asset only needs validation rows.
         train = train.loc[train.asset.ne(held)]
-        validation = validation.loc[validation.asset.eq(held) & validation.asset.isin(eligible)]
+        validation = validation.loc[validation.asset.eq(held)]
+    coverage['included_in_comparison'] = coverage.asset.isin(validation.asset)
     if train_stride > 1:
         minutes = pd.to_datetime(train.timestamp, utc=True).dt.minute
         sampled = train.loc[minutes.mod(train_stride).eq(0)]
@@ -63,7 +70,6 @@ def split_batch(rows, window, horizon, held=None, train_stride=1):
             missing = train.loc[~train.asset.isin(sampled.asset)]
             sampled = pd.concat([sampled, missing.sort_values('timestamp').drop_duplicates('asset')])
         train = sampled
-    coverage = pd.DataFrame(coverage)
     coverage['selected_train_rows'] = coverage.asset.map(train.groupby('asset').size()).fillna(0).astype(int)
     if train.empty or validation.empty:
         raise ValueError(f'No eligible comparison rows for {window}, H={horizon}, held={held}')
@@ -86,6 +92,8 @@ def horizon_files(source, directory, horizons, columns=None):
 
 
 def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, held=None):
+    from p5_classification import train_file
+
     output.mkdir(parents=True, exist_ok=True)
     (output / 'complete.json').unlink(missing_ok=True)
     coverage.to_csv(output / 'coverage.csv', index=False)
@@ -115,7 +123,63 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
     (output / 'complete.json').write_text(json.dumps(metadata, indent=2) + '\n')
 
 
+def summarize(output):
+    """Read one experiment folder. One row = one fold, horizon and model."""
+    manifest = output / 'inputs.json'
+    if not manifest.is_file():
+        raise ValueError(f'No study found in {output}. Check --output and --policy.')
+    settings = json.loads(manifest.read_text())
+    tables = []
+    keys = ['fold', 'horizon', 'model', 'split', 'n']
+    # Only run_batch writes complete.json, after checking coverage and probabilities.
+    markers = list(output.glob('expanding/*/h*/complete.json'))
+    markers.extend(output.glob('loao/*/h*/*/complete.json'))
+    for marker in sorted(markers):
+        batch = marker.parent
+        scenario = batch.relative_to(output).parts[0]
+        status = json.loads(marker.read_text())
+        if status['test_unlocked'] or status['synthetic_only'] or status['classification_models_missing_probabilities']:
+            raise ValueError(f'Expected real, complete validation results in {batch}')
+
+        # Keep overall metrics. Asset and time-of-day breakdowns stay in their own files.
+        metrics = pd.read_csv(batch / 'evaluation/metrics.csv')
+        classes = pd.read_csv(batch / 'evaluation/classification_metrics.csv')
+        reg = metrics.loc[metrics.group_by.eq('overall')]
+        cls = classes.loc[classes.group_by.eq('overall')]
+        scores = reg.merge(cls, on=keys, how='outer', validate='one_to_one', indicator=True)
+        if scores.empty or not scores._merge.eq('both').all() or not scores.split.eq('validation').all():
+            raise ValueError(f'Regression and classification must match on validation rows in {batch}')
+        scores['scenario'] = scenario
+        tables.append(scores)
+
+    if not tables:
+        raise ValueError(f'No completed validation batches in {output}')
+    summary = pd.concat(tables, ignore_index=True)
+    summary['policy'] = settings['policy']
+    summary['profile'] = settings.get('profile', 'full')
+    summary['train_stride'] = settings.get('train_stride', 1)
+    # Rank within each comparable group. Do not average different months or held assets.
+    group = ['scenario', 'fold', 'horizon']
+    if summary.duplicated(group + ['model']).any() or summary.groupby(group).n.nunique().gt(1).any():
+        raise ValueError('Duplicate models or inconsistent sample counts within a batch')
+    summary['rmse_rank'] = summary.groupby(group).rmse_log.rank(method='min').astype(int)
+    columns = ['policy', 'profile', 'train_stride', *group, 'model', 'n', 'rmse_rank',
+               'rmse_log', 'mae_log', 'r2_oos', 'qlike', 'spearman',
+               'pr_auc_ap', 'recall', 'probability_threshold', 'brier', 'ece']
+    summary = summary[columns].sort_values(group + ['rmse_rank', 'model'])
+    summary.to_csv(output / 'summary.csv', index=False)
+    print(f"Summarized {len(tables)} completed batches in {output / 'summary.csv'}")
+    for window in WINDOWS:
+        missing = [h for h in p1_data.HORIZONS
+                   if not (output / 'expanding' / window / f'h{h}' / 'complete.json').exists()]
+        if missing:
+            print(f'No completed expanding batch for {window}, H={missing}')
+
+
 def run(args):
+    if args.stage == 'summary':
+        summarize(args.output.resolve() / args.policy)
+        return
     os.environ["INTRADAY_PROFILE"] = args.profile
     output = args.output.resolve() / args.policy
     output.mkdir(parents=True, exist_ok=True)
@@ -157,17 +221,19 @@ def run(args):
             if rows.asset.nunique() != 17:
                 raise ValueError(f'Full study requires 17 input assets at H={h}')
             for window in args.windows:
-                splits, coverage = split_batch(rows, window, h, train_stride=args.train_stride)
-                target = output / 'expanding' / window / f'h{h}'
-                target.mkdir(parents=True, exist_ok=True)
-                coverage.to_csv(target / 'coverage.csv', index=False)
-                if args.stage == 'run':
-                    if 'expanding' in args.scenarios:
+                if args.stage == 'coverage' or 'expanding' in args.scenarios:
+                    splits, coverage = split_batch(rows, window, h, train_stride=args.train_stride)
+                    target = output / 'expanding' / window / f'h{h}'
+                    if args.stage == 'coverage':
+                        target.mkdir(parents=True, exist_ok=True)
+                        coverage.to_csv(target / 'coverage.csv', index=False)
+                    else:
                         run_batch(target, path, splits, 'expanding', coverage)
-                    if 'loao' in args.scenarios:
-                        for asset in coverage.loc[coverage.included_in_comparison, 'asset']:
-                            if not args.held_assets or asset in args.held_assets:
-                                held_tasks.setdefault(asset, []).append((window, h))
+                if args.stage == 'run' and 'loao' in args.scenarios:
+                    _, validation = time_rows(rows, window, h)
+                    for asset in sorted(validation.asset.unique()):
+                        if not args.held_assets or asset in args.held_assets:
+                            held_tasks.setdefault(asset, []).append((window, h))
         if args.held_assets and set(args.held_assets) - held_tasks.keys():
             raise ValueError(f'Ineligible held-out assets: {sorted(set(args.held_assets) - held_tasks.keys())}')
         peer_panel = scratch / 'peer_panel.csv'
@@ -191,7 +257,7 @@ def run(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['coverage', 'run'])
+    parser.add_argument('stage', choices=['coverage', 'run', 'summary'])
     parser.add_argument('--train-stride', type=int, choices=[1, 2, 5, 10, 15], default=1)
     parser.add_argument('--profile', choices=['full', 'fixed-pooled'], default='full')
     parser.add_argument('--policy', choices=POLICIES, required=True)
