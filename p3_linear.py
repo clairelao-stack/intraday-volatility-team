@@ -71,11 +71,10 @@ def load_data(features_path, splits_path):
     fold_col = "fold"
     split_col = "split"
 
-    if fold_col is None or split_col is None:
-        missing = {fold_col, split_col} - set(splits.columns)
-        if missing:
-            raise ValueError(f"P5 splits are missing required columns: {sorted(missing)}.")
-
+    missing = {fold_col, split_col} - set(splits.columns)
+    if missing:
+        raise ValueError(f"P5 splits are missing required columns: {sorted(missing)}.")
+        
     experiment_cols = [
         c for c in [
             "experiment",
@@ -433,6 +432,11 @@ def train_linear_models(
 
         raise ValueError(
             "Feature names do not match training matrix.")
+
+    quote_mask = np.array([
+        name in QUOTE_FEATURES or name.startswith(QUOTE_PREFIXES)
+        for name in feature_names
+    ], dtype=bool)
 
     predictions = []
     parameters = []
@@ -815,14 +819,7 @@ def run(
                         **metadata,
                         "horizon": horizon,
                         "asset": asset,
-                        "feature_set": feature_set,(
-                            "no_quotes"
-                            
-                            if no_quotes
-                            
-                            else "all"
-                        ),
-
+                        "feature_set": feature_set,
                         "loao": is_loao}
 
                     for row in parameters:
