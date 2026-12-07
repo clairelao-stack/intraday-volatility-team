@@ -58,6 +58,15 @@ def read_csv(path, columns=None, predicate=None):
     return rows
 
 
+def file_sha256(path):
+    """Hash large feature and prediction files without loading them again in memory."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def write_csv(path, rows, columns=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,6 +276,7 @@ def regression_metrics(rows, epsilon=EPSILON, variance_floor=VARIANCE_FLOOR):
             raise ValueError("QLIKE 溢出，请检查预测尺度")
         losses.append(max(loss, 0.0))
     return {"n": len(rows), "mae_log": sum(abs(a-p) for a,p in zip(actual,predicted))/len(rows),
+            "mae_rv": sum(abs(a-p) for a,p in zip(actual_rv,predicted_rv))/len(rows),
             "rmse_log": math.sqrt(error/len(rows)), "r2_oos": None if base_error == 0 else 1-error/base_error,
             "qlike": sum(losses)/len(rows), "spearman": spearman(actual_rv,predicted_rv),
             "actual_variance_floored": sum(v*v < variance_floor for v in actual_rv),
@@ -427,6 +437,11 @@ def align_predictions(predictions, features, splits, include_test=False):
         groups[(row["fold"],row["split"],row["horizon"])][row["model"]][key]=row
     if not groups:
         raise ValueError("没有可评估的预测")
+    # If every model skips the same fold or horizon, comparing model names alone misses it.
+    requested = {split for _, split, _ in groups}
+    missing = [key for key in eligible_counts if key[1] in requested and key not in groups]
+    if missing:
+        raise ValueError(f"整组预测缺失（fold, split, H）：{missing}。单独评估可用 --fold 或 --horizon。")
     models={r["model"] for r in predictions}
     aligned,audit=[],[]
     for (fold,split,horizon),by_model in groups.items():
@@ -659,7 +674,7 @@ def main():
             for row in rows:
                 counts[(row["fold"],row["split"],row["asset"],row["horizon"])]+=1
             write_csv(output/"split_counts.csv",[{**dict(zip(["fold","split","asset","horizon"],key)),"n":n} for key,n in sorted(counts.items())])
-            (output/"split_spec.json").write_text(json.dumps({"validation_windows":args.window,"final_test":args.final_test,"gap_minutes":args.gap,"train_start":args.train_start,"input_sha256":hashlib.sha256(args.features.read_bytes()).hexdigest()},indent=2)+"\n")
+            (output/"split_spec.json").write_text(json.dumps({"validation_windows":args.window,"final_test":args.final_test,"gap_minutes":args.gap,"train_start":args.train_start,"input_sha256":file_sha256(args.features)},indent=2)+"\n")
             print(f"时间划分完成：{output.resolve()}；最终测试指标仍默认封存。")
         elif args.command=="evaluate":
             selected=lambda row: (args.horizon is None or int(row["horizon"])==args.horizon) and (args.fold is None or row["fold"]==args.fold)
@@ -671,7 +686,7 @@ def main():
             result=evaluate(predictions,features,splits,output,args.include_test,args.plots,args.probability_threshold,args.bins,args.epsilon,args.variance_floor)
             metadata=result["metadata"]
             metadata["selection"]={"fold":args.fold,"horizon":args.horizon}
-            metadata["input_sha256"]={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in [args.features,args.splits,*args.predictions]}
+            metadata["input_sha256"]={str(path):file_sha256(path) for path in [args.features,args.splits,*args.predictions]}
             (output/"metadata.json").write_text(json.dumps(metadata,ensure_ascii=False,indent=2)+"\n")
             print(f"评估完成：{output.resolve()}；共同样本 {metadata['evaluated_n']} 条模型预测。")
             if metadata["classification_models_missing_probabilities"]:
