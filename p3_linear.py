@@ -72,8 +72,9 @@ def load_data(features_path, splits_path):
     split_col = "split"
 
     if fold_col is None or split_col is None:
-        raise ValueError(
-            "Cannot identify fold or split column in P5.")
+        missing = {fold_col, split_col} - set(splits.columns)
+        if missing:
+            raise ValueError(f"P5 splits are missing required columns: {sorted(missing)}.")
 
     experiment_cols = [
         c for c in [
@@ -474,6 +475,8 @@ def train_linear_models(
             "n_train": len(train),
             "n_test": len(test),
             "n_features": X_train.shape[1],
+            "n_quote_features": int(quote_mask.sum()),
+            "n_nonzero_quote": int(np.count_nonzero(model.coef_[quote_mask])),
             "n_nonzero": int(
                 np.count_nonzero(model.coef_)
             ),
@@ -666,7 +669,27 @@ def run(
         out_path = output_dir / "predictions_linear.csv"
 
     out_path = Path(out_path)
+        
+    feature_set = "no_quotes" if no_quotes else "all"
 
+    if out_path.name == "predictions_linear.csv":
+        parameter_path = out_path.with_name("linear_hyperparameters.csv")
+        coefficient_path = out_path.with_name("linear_coefficients.csv")
+    else:
+        parameter_path = out_path.with_name(f"{out_path.stem}_hyperparameters.csv")
+        coefficient_path = out_path.with_name(f"{out_path.stem}_coefficients.csv")
+
+    if out_path.exists() and parameter_path.exists():
+        previous = pd.read_csv(parameter_path)
+        if "feature_set" in previous and set(previous["feature_set"]) != {feature_set}:
+            raise ValueError(
+                f"{out_path} contains predictions from another feature set. "
+                "Use a different --out path for this run.")
+
+    print(f"Feature set: {feature_set} | Predictions: {out_path}")
+    if fixed_pooled_profile():
+        print("INTRADAY_PROFILE=fixed-pooled: runs only pooled with fixed alphas.")
+    
     data, feature_cols, group_cols = load_data(
         features_path,
         splits_path)
@@ -741,7 +764,8 @@ def run(
                     subset, current_features, heldout_asset, loao_features_dir)
                 train = subset.loc[subset["_role"] == "train"]
                 evaluation = subset.loc[subset["_role"].isin(["val", "test"])]
-
+                
+            evaluation = evaluation.assign(feature_set=feature_set)
             all_predictions.append(
                 historical_baseline(evaluation))
 
@@ -791,7 +815,7 @@ def run(
                         **metadata,
                         "horizon": horizon,
                         "asset": asset,
-                        "feature_set": (
+                        "feature_set": feature_set,(
                             "no_quotes"
                             
                             if no_quotes
@@ -835,21 +859,8 @@ def run(
         out_path,
         index=False)
 
-    parameter_path = (
-        out_path.parent
-        / "linear_hyperparameters.csv")
-
-    pd.DataFrame(all_parameters).to_csv(
-        parameter_path,
-        index=False)
-
-    coefficient_path = (
-        out_path.parent
-        / "linear_coefficients.csv")
-
-    pd.DataFrame(all_coefficients).to_csv(
-        coefficient_path,
-        index=False)
+    pd.DataFrame(all_parameters).to_csv(parameter_path, index=False)
+    pd.DataFrame(all_coefficients).to_csv(coefficient_path, index=False)
 
     print("\nP3 completed successfully.")
     print(f"Predictions: {out_path}")
@@ -857,6 +868,7 @@ def run(
     print(f"Coefficients: {coefficient_path}")
     print(f"Prediction rows: {len(predictions):,}")
     print(f"Trained models: {len(all_parameters):,}")
+
 
 #12
 def demo():
