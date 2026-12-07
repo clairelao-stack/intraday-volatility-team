@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from sklearn.linear_model import Ridge, Lasso, LogisticRegression
+from sklearn.linear_model import Ridge, Lasso
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.metrics import mean_squared_error
 
@@ -20,14 +20,8 @@ MODES = ["per_asset", "pooled", "pooled_id"]
 EPS = 1e-8
 RIDGE_ALPHAS = [0.1, 1, 10, 100, 1000]
 LASSO_ALPHAS = [0.0001, 0.001, 0.01, 0.1]
-#LOGISTIC_CS = [0.01, 0.1, 1, 10]
 N_SPLITS = 3
 
-
-def create_classifier(penalty, c):
-    """Probability model paired with Ridge (L2) or Lasso (L1)."""
-    return LogisticRegression(penalty=penalty, C=c, solver="liblinear",
-                              max_iter=10000, random_state=42)
 
 def fixed_pooled_profile():
     return os.environ.get("INTRADAY_PROFILE") == "fixed-pooled"
@@ -637,7 +631,6 @@ def select_features(feature_cols, no_quotes=False):
     print(f"Original features: {len(feature_cols)}")
     print(f"Quote features removed: {len(removed)}")
     print(f"Remaining features: {len(selected)}")
-
     return selected
 
 #11
@@ -645,7 +638,6 @@ def run(
     features_path=None,
     splits_path=None,
     out_path=None,
-    #classification=False,
     no_quotes=False,
     loao_features_dir=None):
 
@@ -684,7 +676,6 @@ def run(
     all_predictions = []
     all_parameters = []
     all_coefficients = []
-    #all_classification = []
 
     for fold_key, fold_data in data.groupby(
         group_cols,
@@ -743,9 +734,6 @@ def run(
 
             all_predictions.append(
                 historical_baseline(evaluation))
-
-            #if classification:
-                #threshold = train["rv"].quantile(0.9)
 
             for mode in training_modes():
                 if is_loao and mode == "per_asset":
@@ -808,21 +796,8 @@ def run(
                     for row in coefficients:
                         row.update(model_metadata)
                         all_coefficients.append(row)
-
-                    #if classification:
-                        #cls = train_classifier(
-                            #tr,
-                            #te,
-                            #current_features,
-                            #mode,
-                            #threshold)
-
-                        #for key, value in metadata.items():
-                            #cls[key] = value
-
-                        #cls["role"] = te["_role"].to_numpy()
-                        #all_classification.append(cls)
-
+                        
+                    
     if not all_predictions:
         raise ValueError(
             "No predictions generated.")
@@ -863,20 +838,6 @@ def run(
     pd.DataFrame(all_coefficients).to_csv(
         coefficient_path,
         index=False)
-
-    #if classification and all_classification:
-        #classification_path = (
-            #out_path.parent
-            #/ "linear_classification.csv")
-
-        #pd.concat(
-            #all_classification,
-            #ignore_index=True
-        #).to_csv(
-            #classification_path,
-            #index=False)
-
-        #print(f"Classification: {classification_path}")
 
     print("\nP3 completed successfully.")
     print(f"Predictions: {out_path}")
@@ -922,12 +883,6 @@ if __name__ == "__main__":
         "--out",
         type=Path,
         default=None)
-
-    #parser.add_argument(
-        #"--classification",
-        #action="store_true",
-        #help="Run high-volatility classification")
-    
 
     parser.add_argument(
         "--no-quotes",
@@ -975,6 +930,5 @@ if __name__ == "__main__":
             features_path=args.features,
             splits_path=args.splits,
             out_path=args.out,
-            #classification=args.classification,
             no_quotes=args.no_quotes,
             loao_features_dir=args.loao_features_dir)
