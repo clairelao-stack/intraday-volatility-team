@@ -1,4 +1,4 @@
-"""Run the all-asset P1–P5 development study in fold/horizon batches."""
+"""Run the all-asset P1–P5 study in batches. July requires the separate final --frozen command."""
 import argparse
 from hashlib import sha256
 import json
@@ -13,11 +13,11 @@ import pandas as pd
 import p1_data
 import p2_features
 import p3_linear
-from p5_classification import train_file
 from p5_workflow import evaluate
 
 KEY = ['asset', 'timestamp', 'horizon']
 WINDOWS = {'may': ('2021-05-01', '2021-06-01'), 'june': ('2021-06-01', '2021-07-01')}
+FINAL = ('2021-07-01', '2021-08-01')
 POLICIES = {'strict': 0, 'relaxed': -1}
 
 
@@ -29,14 +29,24 @@ def digest(path):
     return result.hexdigest()
 
 
-def split_batch(rows, window, horizon, held=None, train_stride=1):
-    start, end = [pd.Timestamp(date, tz='America/New_York') for date in WINDOWS[window]]
+def time_rows(rows, window, horizon):
+    """Keep the same time boundaries for ordinary validation and LOAO."""
+    dates = FINAL if window == 'final_test' else WINDOWS[window]
+    start, end = [pd.Timestamp(date, tz='America/New_York') for date in dates]
     rows = rows.loc[rows.horizon.eq(horizon)]
     timestamp = pd.to_datetime(rows.timestamp, utc=True)
     target_end = pd.to_datetime(rows.target_end, utc=True)
-    train = rows.loc[(timestamp <= start - pd.Timedelta(minutes=30)) & (target_end < start)]
+    begin = pd.Timestamp('2021-01-01', tz='America/New_York')
+    train = rows.loc[(timestamp >= begin) & (timestamp <= start - pd.Timedelta(minutes=30)) & (target_end < start)]
     validation = rows.loc[(timestamp >= start) & (timestamp < end) & (target_end < end)]
-    eligible, coverage = [], []
+    return train, validation
+
+
+def split_batch(rows, window, horizon, held=None, train_stride=1):
+    if window == 'final_test' and (held is not None or train_stride != 1):
+        raise ValueError('Final testing requires all training minutes and no held asset')
+    train, validation = time_rows(rows, window, horizon)
+    coverage = []
     for asset in sorted(rows.asset.unique()):
         asset_train = train.loc[train.asset.eq(asset)].copy()
         asset_train.timestamp = pd.to_datetime(asset_train.timestamp, utc=True)
@@ -45,16 +55,22 @@ def split_batch(rows, window, horizon, held=None, train_stride=1):
         # Require at least one usable purged CV fold for the separate asset model.
         usable = asset_train.timestamp.nunique() >= 4 and next(
             p3_linear.temporal_cv(asset_train), None) is not None
-        if n_val and usable:
-            eligible.append(asset)
         coverage.append({'asset': asset, 'train_rows': len(asset_train),
-                         'validation_rows': n_val, 'per_asset_cv_eligible': usable,
-                         'included_in_comparison': bool(n_val and usable)})
+                         'validation_rows': n_val, 'per_asset_cv_eligible': usable})
+    coverage = pd.DataFrame(coverage)
+    # A sparse asset may be predictable using peers even when it cannot fit its own model.
+    present = set(train.asset)
+    coverage['loao_train_assets'] = [len(present - {a}) for a in coverage.asset]
+    coverage['loao_eligible'] = coverage.loao_train_assets.eq(16) & coverage.validation_rows.gt(0)
     if held is None:
+        # All three modes must be able to score the same assets.
+        eligible = coverage.loc[coverage.per_asset_cv_eligible, 'asset']
         validation = validation.loc[validation.asset.isin(eligible)]
     else:
+        # LOAO learns from other assets. The held asset only needs validation rows.
         train = train.loc[train.asset.ne(held)]
-        validation = validation.loc[validation.asset.eq(held) & validation.asset.isin(eligible)]
+        validation = validation.loc[validation.asset.eq(held)]
+    coverage['included_in_comparison'] = coverage.asset.isin(validation.asset)
     if train_stride > 1:
         minutes = pd.to_datetime(train.timestamp, utc=True).dt.minute
         sampled = train.loc[minutes.mod(train_stride).eq(0)]
@@ -63,21 +79,29 @@ def split_batch(rows, window, horizon, held=None, train_stride=1):
             missing = train.loc[~train.asset.isin(sampled.asset)]
             sampled = pd.concat([sampled, missing.sort_values('timestamp').drop_duplicates('asset')])
         train = sampled
-    coverage = pd.DataFrame(coverage)
     coverage['selected_train_rows'] = coverage.asset.map(train.groupby('asset').size()).fillna(0).astype(int)
     if train.empty or validation.empty:
         raise ValueError(f'No eligible comparison rows for {window}, H={horizon}, held={held}')
     fold = window if held is None else f'{window}__loao_{held}'
     split = pd.concat([train[KEY].assign(split='train'),
-                       validation[KEY].assign(split='validation')], ignore_index=True)
+                       validation[KEY].assign(split='test' if window == 'final_test' else 'validation')], ignore_index=True)
     if split.duplicated(KEY).any():
         raise ValueError('Duplicate asset/minute/horizon within a batch')
     return split.assign(fold=fold), coverage
 
 
-def horizon_files(source, directory, horizons, columns=None):
+def prepare_panel(source, destination, *, final=False):
+    """Filter a newly generated P1 panel without editing the source or P1/P2."""
+    cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
+    for i, rows in enumerate(pd.read_csv(source, chunksize=50000, dtype=str, keep_default_na=False)):
+        local = pd.to_datetime(rows.timestamp, utc=True).dt.tz_convert('America/New_York')
+        selected = rows.loc[(local < cutoff) & (local.dt.dayofweek < 5)]
+        selected.to_csv(destination, mode='a' if i else 'w', header=(i == 0), index=False)
+
+
+def horizon_files(source, directory, horizons, columns=None, *, final=False):
     paths = {h: directory / f'features_h{h}.csv' for h in horizons}
-    cutoff = pd.Timestamp(WINDOWS['june'][1], tz='America/New_York')
+    cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
     for chunk in pd.read_csv(source, chunksize=25000, usecols=columns):
         chunk = chunk.loc[pd.to_datetime(chunk.timestamp, utc=True) < cutoff]
         for h, path in paths.items():
@@ -86,8 +110,14 @@ def horizon_files(source, directory, horizons, columns=None):
 
 
 def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, held=None):
+    from p5_classification import train_file
+
+    final = scenario == 'final_test'
+    if (output / 'complete.json').exists():
+        print(f'Already audited, skipping {output}', flush=True)
+        return
+    print(f'Running {output}', flush=True)
     output.mkdir(parents=True, exist_ok=True)
-    (output / 'complete.json').unlink(missing_ok=True)
     coverage.to_csv(output / 'coverage.csv', index=False)
     split_path = output / 'splits.csv'
     split.to_csv(split_path, index=False)
@@ -104,24 +134,113 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
         for no_quotes in ([False, True] if scenario == 'expanding' else [False]):
             for family in ('linear', 'tree'):
                 train_one(work, scenario, 'splits.csv', family, no_quotes)
-                predictions.append(train_file(work, scenario, 'splits.csv', family, no_quotes))
-        evaluate(feature_file, split_path, predictions, output / 'evaluation')
+                predictions.append(train_file(work, scenario, 'splits.csv', family, no_quotes, final_test=final))
+        evaluate(feature_file, split_path, predictions, output / 'evaluation', include_test=final)
     audit = pd.read_csv(output / 'evaluation/comparison_audit.csv')
     metadata = json.loads((output / 'evaluation/metadata.json').read_text())
-    if (metadata['test_unlocked'] or metadata['synthetic_only']
+    modes = 1 if p3_linear.fixed_pooled_profile() else (2 if held else 3)
+    expected = 1 + 3 * modes * (2 if scenario == 'expanding' else 1)
+    if (metadata['test_unlocked'] != final or metadata['synthetic_only']
+            or len(audit) != expected or audit.model.nunique() != expected
+            or not audit.split.eq('test' if final else 'validation').all()
             or metadata['classification_models_missing_probabilities']
             or not (audit.common_n.eq(audit.eligible_n) & audit.dropped_n.eq(0)).all()):
         raise ValueError(f'P5 failed the probability or coverage audit: {output}')
     (output / 'complete.json').write_text(json.dumps(metadata, indent=2) + '\n')
 
 
+def summarize(output, *, final=False):
+    """Read one experiment folder. One row = one fold, horizon and model."""
+    manifest = output / ('frozen.json' if final else 'inputs.json')
+    if not manifest.is_file():
+        raise ValueError(f'No study found in {output}. Check --output and --policy.')
+    settings = json.loads(manifest.read_text())
+    tables = []
+    keys = ['fold', 'horizon', 'model', 'split', 'n']
+    # Only run_batch writes complete.json, after checking coverage and probabilities.
+    markers = list(output.glob('expanding/*/h*/complete.json'))
+    markers.extend(output.glob('loao/*/h*/*/complete.json'))
+    if final:
+        markers = list(output.glob('h*/complete.json'))
+    expected_split = 'test' if final else 'validation'
+    for marker in sorted(markers):
+        batch = marker.parent
+        scenario = 'final_test' if final else batch.relative_to(output).parts[0]
+        status = json.loads(marker.read_text())
+        if status['test_unlocked'] != final or status['synthetic_only'] or status['classification_models_missing_probabilities']:
+            raise ValueError(f'Expected complete {expected_split} results in {batch}')
+
+        # Keep overall metrics. Asset and time-of-day breakdowns stay in their own files.
+        metrics = pd.read_csv(batch / 'evaluation/metrics.csv')
+        classes = pd.read_csv(batch / 'evaluation/classification_metrics.csv')
+        reg = metrics.loc[metrics.group_by.eq('overall')]
+        cls = classes.loc[classes.group_by.eq('overall')]
+        scores = reg.merge(cls, on=keys, how='outer', validate='one_to_one', indicator=True)
+        if scores.empty or not scores._merge.eq('both').all() or not scores.split.eq(expected_split).all():
+            raise ValueError(f'Regression and classification must match on {expected_split} rows in {batch}')
+        scores['scenario'] = scenario
+        tables.append(scores)
+
+    if not tables:
+        raise ValueError(f'No completed {expected_split} batches in {output}')
+    summary = pd.concat(tables, ignore_index=True)
+    if final and (set(summary.horizon) != set(p1_data.HORIZONS)
+                  or not summary.fold.eq('final_test').all()
+                  or not summary.groupby('horizon').model.nunique().eq(10).all()):
+        raise ValueError('Final test requires all three horizons and 10 models per horizon.')
+    summary['policy'] = settings['policy']
+    summary['profile'] = settings.get('profile', 'full')
+    summary['train_stride'] = settings.get('train_stride', 1)
+    # Rank within each comparable group. Do not average different months or held assets.
+    group = ['scenario', 'fold', 'horizon']
+    if summary.duplicated(group + ['model']).any() or summary.groupby(group).n.nunique().gt(1).any():
+        raise ValueError('Duplicate models or inconsistent sample counts within a batch')
+    summary['rmse_rank'] = summary.groupby(group).rmse_log.rank(method='min').astype(int)
+    columns = ['policy', 'profile', 'train_stride', *group, 'model', 'n', 'rmse_rank',
+               'rmse_log', 'mae_log', 'r2_oos', 'qlike', 'spearman',
+               'pr_auc_ap', 'recall', 'probability_threshold', 'brier', 'ece']
+    if 'mae_rv' in summary:
+        columns.insert(columns.index('mae_log') + 1, 'mae_rv')
+    summary = summary[columns].sort_values(group + ['rmse_rank', 'model'])
+    summary.to_csv(output / 'summary.csv', index=False)
+    print(f"Summarized {len(tables)} completed batches in {output / 'summary.csv'}")
+    if final:
+        return
+    for window in WINDOWS:
+        missing = [h for h in p1_data.HORIZONS
+                   if not (output / 'expanding' / window / f'h{h}' / 'complete.json').exists()]
+        if missing:
+            print(f'No completed expanding batch for {window}, H={missing}')
+
+
 def run(args):
+    final = args.stage == 'final'
+    if final and (not args.frozen or args.profile != 'full' or args.policy != 'strict'
+                  or args.train_stride != 1 or args.held_assets
+                  or sorted(args.horizons) != sorted(p1_data.HORIZONS)
+                  or args.windows != list(WINDOWS) or args.scenarios != ['expanding', 'loao']):
+        raise ValueError('Use final --frozen only after locking the full strict protocol, all horizons.')
+    if not final and args.frozen:
+        raise ValueError('--frozen is only for final')
+    if args.stage == 'summary':
+        summarize(args.output.resolve() / args.policy)
+        return
     os.environ["INTRADAY_PROFILE"] = args.profile
     output = args.output.resolve() / args.policy
+    if final:
+        output = output / 'final_test'
     output.mkdir(parents=True, exist_ok=True)
+    manifest_path = output / ('frozen.json' if final else 'inputs.json')
+    previous = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     panel = output / 'panel.csv'
     features = output / 'features.csv'
-    if args.features:
+    # Reuse a previous preparation only after verifying its file hashes below.
+    raw = ROOT / 'data/intraday.zip'
+    external = bool(args.features or args.panel)
+    if previous and not external:
+        panel, features = Path(previous['panel']), Path(previous['features'])
+        external = previous.get('external', False)
+    elif args.features:
         if not args.panel:
             raise ValueError('Pass --panel with an existing --features file')
         panel, features = args.panel.resolve(), args.features.resolve()
@@ -131,45 +250,69 @@ def run(args):
         if args.panel:
             panel = args.panel.resolve()
         else:
-            p1_data.run(out_path=panel, max_missing=0 if args.policy == 'strict' else None)
+            # Team P1 has no cutoff argument. Keep only in-period weekdays for P2.
+            with TemporaryDirectory(dir=output) as temp:
+                source = Path(temp) / 'raw_panel.csv'
+                p1_data.run(out_path=source, max_missing=0 if args.policy == 'strict' else None)
+                prepare_panel(source, panel, final=final)
         p2_features.run(panel, features, model_ready=True)
     manifest = {'policy': args.policy, 'max_missing': POLICIES[args.policy],
                 'panel': str(panel), 'panel_sha256': digest(panel),
                 'features': str(features), 'features_sha256': digest(features),
-                'windows': args.windows, 'horizons': args.horizons, 'stage': args.stage,
+                'external': external, 'raw_sha256': None if external else digest(raw),
+                'code': {f.name: digest(f) for f in sorted(ROOT.glob('p[1-5]_*.py'))},
+                'windows': ['final_test'] if final else args.windows,
+                'horizons': args.horizons, 'stage': args.stage,
                 'profile': args.profile, 'train_stride': args.train_stride,
                 'held_assets': args.held_assets,
-                'final_test_locked': True}
-    manifest_path = output / 'inputs.json'
-    if manifest_path.exists():
-        previous = json.loads(manifest_path.read_text())
-        for key in ('panel_sha256', 'features_sha256', 'profile', 'train_stride'):
-            if previous.get(key, 1 if key == "train_stride" else "full") != manifest[key]:
-                raise ValueError('Input versions changed; choose a separate --output directory')
-    manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
-    columns = None if args.stage == 'run' else [*KEY, 'target_end']
+                'final_test_locked': not final}
+    if previous:
+        for key in ('panel_sha256', 'features_sha256', 'raw_sha256', 'code', 'profile', 'train_stride'):
+            if previous.get(key) != manifest[key]:
+                raise ValueError(f'{key} changed. Keep old results and choose a separate --output directory.')
+    if not previous or not final:
+        manifest_path.write_text(json.dumps(manifest, indent=2) + '\n')
+    columns = [*KEY, 'target_end'] if args.stage == 'coverage' else None
     with TemporaryDirectory(dir=output) as directory:
         scratch = Path(directory)
-        base = horizon_files(features, scratch, args.horizons, columns)
+        base = horizon_files(features, scratch, args.horizons, columns, final=final)
         held_tasks = {}
         for h, path in base.items():
             rows = pd.read_csv(path, usecols=[*KEY, 'target_end'])
             if rows.asset.nunique() != 17:
                 raise ValueError(f'Full study requires 17 input assets at H={h}')
+            if final:
+                splits, coverage = split_batch(rows, 'final_test', h)
+                run_batch(output / f'h{h}', path, splits, 'final_test', coverage)
+                continue
             for window in args.windows:
-                splits, coverage = split_batch(rows, window, h, train_stride=args.train_stride)
-                target = output / 'expanding' / window / f'h{h}'
-                target.mkdir(parents=True, exist_ok=True)
-                coverage.to_csv(target / 'coverage.csv', index=False)
-                if args.stage == 'run':
-                    if 'expanding' in args.scenarios:
+                if args.stage == 'coverage' or 'expanding' in args.scenarios:
+                    splits, coverage = split_batch(rows, window, h, train_stride=args.train_stride)
+                    target = output / 'expanding' / window / f'h{h}'
+                    if args.stage == 'coverage':
+                        target.mkdir(parents=True, exist_ok=True)
+                        coverage.to_csv(target / 'coverage.csv', index=False)
+                    else:
                         run_batch(target, path, splits, 'expanding', coverage)
-                    if 'loao' in args.scenarios:
-                        for asset in coverage.loc[coverage.included_in_comparison, 'asset']:
-                            if not args.held_assets or asset in args.held_assets:
-                                held_tasks.setdefault(asset, []).append((window, h))
+                if args.stage == 'run' and 'loao' in args.scenarios:
+                    # Only label a run LOAO when all 16 other assets have usable training data.
+                    train, validation = time_rows(rows, window, h)
+                    train_assets = set(train.asset)
+                    for asset in sorted(validation.asset.unique()):
+                        if args.held_assets and asset not in args.held_assets:
+                            continue
+                        if len(train_assets - {asset}) != 16:
+                            print(f'Skip {window} H={h} LOAO {asset}: fewer than 16 training assets')
+                            continue
+                        held_tasks.setdefault(asset, []).append((window, h))
         if args.held_assets and set(args.held_assets) - held_tasks.keys():
             raise ValueError(f'Ineligible held-out assets: {sorted(set(args.held_assets) - held_tasks.keys())}')
+        if (args.stage == 'run' and args.scenarios == ['loao'] and not held_tasks):
+            raise ValueError('No eligible 16-to-1 LOAO folds in this selection. Check coverage.csv.')
+        held_tasks = {a: [(w, h) for w, h in tasks
+                          if not (output / 'loao' / w / f'h{h}' / a / 'complete.json').exists()]
+                      for a, tasks in held_tasks.items()}
+        held_tasks = {a: tasks for a, tasks in held_tasks.items() if tasks}
         peer_panel = scratch / 'peer_panel.csv'
         if held_tasks:
             cutoff = pd.Timestamp(WINDOWS['june'][1], tz='America/New_York')
@@ -187,11 +330,16 @@ def run(args):
                     splits, coverage = split_batch(rows, window, h, asset, args.train_stride)
                     run_batch(output / 'loao' / window / f'h{h}' / asset,
                               base[h], splits, 'loao', coverage, by_horizon[h], asset)
+    if args.stage == 'coverage':
+        print(f'Coverage tables saved in {output / "expanding"}')
+    else:
+        summarize(output, final=final)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['coverage', 'run'])
+    parser.add_argument('stage', choices=['coverage', 'run', 'summary', 'final'])
+    parser.add_argument('--frozen', action='store_true', help='Confirm methods are frozen for July testing')
     parser.add_argument('--train-stride', type=int, choices=[1, 2, 5, 10, 15], default=1)
     parser.add_argument('--profile', choices=['full', 'fixed-pooled'], default='full')
     parser.add_argument('--policy', choices=POLICIES, required=True)

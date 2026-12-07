@@ -58,6 +58,15 @@ def read_csv(path, columns=None, predicate=None):
     return rows
 
 
+def file_sha256(path):
+    """Hash large feature and prediction files without loading them again in memory."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def write_csv(path, rows, columns=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,6 +276,7 @@ def regression_metrics(rows, epsilon=EPSILON, variance_floor=VARIANCE_FLOOR):
             raise ValueError("QLIKE 溢出，请检查预测尺度")
         losses.append(max(loss, 0.0))
     return {"n": len(rows), "mae_log": sum(abs(a-p) for a,p in zip(actual,predicted))/len(rows),
+            "mae_rv": sum(abs(a-p) for a,p in zip(actual_rv,predicted_rv))/len(rows),
             "rmse_log": math.sqrt(error/len(rows)), "r2_oos": None if base_error == 0 else 1-error/base_error,
             "qlike": sum(losses)/len(rows), "spearman": spearman(actual_rv,predicted_rv),
             "actual_variance_floored": sum(v*v < variance_floor for v in actual_rv),
@@ -427,6 +437,11 @@ def align_predictions(predictions, features, splits, include_test=False):
         groups[(row["fold"],row["split"],row["horizon"])][row["model"]][key]=row
     if not groups:
         raise ValueError("没有可评估的预测")
+    # If every model skips the same fold or horizon, comparing model names alone misses it.
+    requested = {split for _, split, _ in groups}
+    missing = [key for key in eligible_counts if key[1] in requested and key not in groups]
+    if missing:
+        raise ValueError(f"整组预测缺失（fold, split, H）：{missing}。单独评估可用 --fold 或 --horizon。")
     models={r["model"] for r in predictions}
     aligned,audit=[],[]
     for (fold,split,horizon),by_model in groups.items():
@@ -484,14 +499,30 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
     for row in rows:
         groups[(row["model"],int(row["horizon"]))].append(row)
     summaries=[(f"{model} / H={horizon}",regression_metrics(sample,epsilon,variance_floor)) for (model,horizon),sample in sorted(groups.items())]
-    fig,axes=plt.subplots(1,2,figsize=(12,max(4,len(summaries)*.35)),layout="constrained")
-    for ax,metric,title in zip(axes,["rmse_log","qlike"],["RMSE on log RV (lower is better)","QLIKE on variance (lower is better)"]):
-        ax.barh([name for name,_ in summaries],[m[metric] for _,m in summaries],color="#248d94")
-        ax.set_title(title);ax.invert_yaxis();ax.grid(axis="x",alpha=.2)
+    fig, axes = plt.subplots(1, 2, sharey=True, figsize=(12, max(4, len(summaries)*.35)), layout="constrained")
+    names = [name for name, _ in summaries]
+    rmse = [metrics["rmse_log"] for _, metrics in summaries]
+    qlike = [metrics["qlike"] for _, metrics in summaries]
+    axes[0].barh(names, rmse, color="#248d94")
+    axes[0].invert_yaxis()
+    axes[0].set_title("RMSE on log RV (lower is better)")
+    # Near-zero variance forecasts can make one QLIKE loss dwarf the others.
+    # Change only the display scale, never the values used in the CSV.
+    if min(qlike) > 0 and max(qlike) > 100 * min(qlike):
+        axes[1].scatter(qlike, names, color="#248d94")
+        axes[1].set_xscale("log")
+        axes[1].set_title("QLIKE (log scale, lower is better)")
+    else:
+        axes[1].barh(names, qlike, color="#248d94")
+        axes[1].set_title("QLIKE on variance (lower is better)")
+    for ax in axes:
+        ax.grid(axis="x", alpha=.2)
     fig.suptitle("Placeholder predictions — integration only" if synthetic else "Out-of-sample comparison")
     fig.savefig(output/"model_comparison.png",dpi=160);plt.close(fig)
     model_count=len({row["model"] for row in rows})
     fig,axes=plt.subplots(1,3,figsize=(15,4+.22*math.ceil(model_count/2)),layout="constrained")
+    horizons = sorted({int(row["horizon"]) for row in rows})
+    scope = f"H={horizons[0]} min" if len(horizons) == 1 else "horizons pooled"
     for ax,dimension in zip(axes,["asset","time_bucket","market_regime"]):
         grouped=defaultdict(list)
         for row in rows:
@@ -501,7 +532,9 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         for model in sorted({key[0] for key in grouped}):
             values=[regression_metrics(grouped[(model,label)],epsilon,variance_floor)["rmse_log"] if (model,label) in grouped else math.nan for label in labels]
             ax.plot(labels,values,marker="o",label=model)
-        ax.set_title(f"RMSE by {dimension} (horizons pooled)");ax.tick_params(axis="x",labelrotation=45);ax.grid(alpha=.2)
+        ax.set_title(f"RMSE by {dimension.replace('_', ' ')} ({scope})")
+        ax.tick_params(axis="x", labelrotation=45)
+        ax.grid(alpha=.2)
     handles,labels=axes[0].get_legend_handles_labels()
     fig.legend(handles,labels,loc="outside lower center",ncol=2,fontsize=7)
     fig.suptitle("Placeholder predictions — grouped errors" if synthetic else f"{splits[0]} — grouped errors")
@@ -641,7 +674,7 @@ def main():
             for row in rows:
                 counts[(row["fold"],row["split"],row["asset"],row["horizon"])]+=1
             write_csv(output/"split_counts.csv",[{**dict(zip(["fold","split","asset","horizon"],key)),"n":n} for key,n in sorted(counts.items())])
-            (output/"split_spec.json").write_text(json.dumps({"validation_windows":args.window,"final_test":args.final_test,"gap_minutes":args.gap,"train_start":args.train_start,"input_sha256":hashlib.sha256(args.features.read_bytes()).hexdigest()},indent=2)+"\n")
+            (output/"split_spec.json").write_text(json.dumps({"validation_windows":args.window,"final_test":args.final_test,"gap_minutes":args.gap,"train_start":args.train_start,"input_sha256":file_sha256(args.features)},indent=2)+"\n")
             print(f"时间划分完成：{output.resolve()}；最终测试指标仍默认封存。")
         elif args.command=="evaluate":
             selected=lambda row: (args.horizon is None or int(row["horizon"])==args.horizon) and (args.fold is None or row["fold"]==args.fold)
@@ -653,7 +686,7 @@ def main():
             result=evaluate(predictions,features,splits,output,args.include_test,args.plots,args.probability_threshold,args.bins,args.epsilon,args.variance_floor)
             metadata=result["metadata"]
             metadata["selection"]={"fold":args.fold,"horizon":args.horizon}
-            metadata["input_sha256"]={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in [args.features,args.splits,*args.predictions]}
+            metadata["input_sha256"]={str(path):file_sha256(path) for path in [args.features,args.splits,*args.predictions]}
             (output/"metadata.json").write_text(json.dumps(metadata,ensure_ascii=False,indent=2)+"\n")
             print(f"评估完成：{output.resolve()}；共同样本 {metadata['evaluated_n']} 条模型预测。")
             if metadata["classification_models_missing_probabilities"]:

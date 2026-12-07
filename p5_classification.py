@@ -92,32 +92,47 @@ def attach_probabilities(regression, probabilities):
     return result.drop(columns='_merge')
 
 
-def train_file(root, scenario, splits, family, no_quotes=False):
+def train_file(root, scenario, splits, family, no_quotes=False, *, final_test=False):
+    """Attach probabilities to validation predictions, or to an explicit July-only test."""
+    split_name = 'test' if final_test else 'validation'
+    evaluation_role = 'test' if final_test else 'val'
     variant = 'no_quotes' if no_quotes else 'all_features'
     directory = root / scenario / variant
     source = directory / f'predictions_{family}.csv'
     regression = pd.read_csv(source)
-    if regression.empty or not regression['split'].eq('validation').all():
-        raise ValueError('Classification development runner only permits validation predictions')
+    if regression.empty or not regression['split'].eq(split_name).all():
+        raise ValueError(f'Classification only permits {split_name} predictions in this mode')
     regression['timestamp'] = pd.to_datetime(regression.timestamp, utc=True)
     data, features, _ = linear.load_data(root / 'features.csv', root / splits)
-    if data._role.eq("test").any():
+    july = pd.Timestamp('2021-07-01', tz=p5.NY)
+    if final_test:
+        if (not regression['fold'].eq('final_test').all() or not data['fold'].eq('final_test').all()
+                or set(data['split']) != {'train', 'test'}):
+            raise ValueError('Final classification requires only final_test train/test rows')
+        start = pd.Timestamp('2021-01-01', tz=p5.NY)
+        end = pd.Timestamp('2021-08-01', tz=p5.NY)
+        train, test = data.loc[data._role == 'train'], data.loc[data._role == 'test']
+        if (train.timestamp.min() < start or train.target_end.max() >= july
+                or test.timestamp.min() < july or test.target_end.max() >= end):
+            raise ValueError('Final classification requires January–June training and July testing')
+    elif (data._role.eq("test").any() or data["fold"].eq("final_test").any()
+          or data.target_end.ge(july).any()):
         raise ValueError("Classification development runner requires a split file without test rows")
     features = linear.select_features(features, no_quotes)
     outputs, fitted = [], []
     for (fold, horizon), subset in data.groupby(['fold', 'horizon'], sort=True):
         tr = subset.loc[subset._role == 'train']
-        ev = subset.loc[subset._role == 'val']
+        ev = subset.loc[subset._role == evaluation_role]
         loao = linear.is_loao_split(tr, ev, {"fold": fold})
         linear.check_split(tr, ev, int(horizon), loao)
         current_features = features
         if loao:
             subset, current_features = linear.prepare_loao_features(
                 subset, features, next(iter(set(ev.asset))), root / 'loao_features')
-            tr, ev = subset.loc[subset._role == 'train'], subset.loc[subset._role == 'val']
+            tr, ev = subset.loc[subset._role == 'train'], subset.loc[subset._role == evaluation_role]
         if family == 'linear':
             baseline = ev[linear.KEY].copy()
-            baseline['model'], baseline['fold'], baseline['split'] = 'historical_baseline', fold, 'validation'
+            baseline['model'], baseline['fold'], baseline['split'] = 'historical_baseline', fold, split_name
             # Empirical prevalence of the exact event used for each evaluation asset.
             rv = tr.y_log.map(p5.volatility)
             prevalence = {}
@@ -139,7 +154,9 @@ def train_file(root, scenario, splits, family, no_quotes=False):
                     print(f'{scenario}/{variant}: {fold} H={horizon} {name}_{mode} {asset}', flush=True)
                     probability, metadata = train_probability(training, validation, current_features, mode, name)
                     result = validation[linear.KEY].copy()
-                    result['model'], result['fold'], result['split'] = f'{name}_{mode}', fold, 'validation'
+                    if final_test:
+                        metadata['n_test'] = metadata.pop('n_validation')
+                    result['model'], result['fold'], result['split'] = f'{name}_{mode}', fold, split_name
                     result['p_high'] = probability
                     result['classifier'] = {'ridge': 'logistic_l2', 'lasso': 'logistic_l1',
                                             'xgboost': 'xgboost_classifier'}[name]
