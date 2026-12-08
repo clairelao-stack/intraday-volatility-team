@@ -110,7 +110,7 @@ def horizon_files(source, directory, horizons, columns=None, *, final=False):
 
 
 def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, held=None):
-    from p5_classification import train_file
+    from p5_classification import train_files
 
     final = scenario == 'final_test'
     if (output / 'complete.json').exists():
@@ -131,10 +131,16 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
             (peers / f'features_exclude_{held}.csv').symlink_to(peer_file)
         (work / scenario).symlink_to(output, target_is_directory=True)
         predictions = []
-        for no_quotes in ([False, True] if scenario == 'expanding' else [False]):
+        variants = [False, True] if scenario == 'expanding' else [False]
+        for no_quotes in variants:
             for family in ('linear', 'tree'):
                 train_one(work, scenario, 'splits.csv', family, no_quotes)
-                predictions.append(train_file(work, scenario, 'splits.csv', family, no_quotes, final_test=final))
+        loaded = p3_linear.load_data(work / 'features.csv', work / 'splits.csv')
+        for no_quotes in variants:
+            trained = train_files(work, scenario, 'splits.csv', no_quotes=no_quotes,
+                                  final_test=final, loaded=loaded)
+            predictions.extend(trained.values())
+        del loaded
         evaluate(feature_file, split_path, predictions, output / 'evaluation', include_test=final)
     audit = pd.read_csv(output / 'evaluation/comparison_audit.csv')
     metadata = json.loads((output / 'evaluation/metadata.json').read_text())

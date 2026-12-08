@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import numpy as np
 import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -52,6 +53,30 @@ class ClassificationTests(unittest.TestCase):
         evaluation.y_log = 1000
         after, _ = cls.train_probability(train, evaluation, ['x_signal'], 'pooled', 'ridge')
         np.testing.assert_array_equal(before, after)
+
+    def test_shared_fold_preprocessing_preserves_predictions(self):
+        times = pd.date_range('2021-05-03', periods=80, freq='min', tz='UTC')
+        train = pd.DataFrame({'asset': ['A'] * 80, 'timestamp': times,
+                              'target_end': times + pd.Timedelta(minutes=5),
+                              'y_log': np.sin(np.arange(80)),
+                              'x_signal': np.cos(np.arange(80))})
+        evaluation = train.iloc[-4:].copy()
+        families = ('ridge', 'lasso', 'xgboost')
+        separate = {family: cls.train_probability(train, evaluation, ['x_signal'], 'pooled', family)
+                    for family in families}
+        original_fit = cls.linear.Preprocessor.fit
+        fit_calls = []
+
+        def counting_fit(preprocessor, rows):
+            fit_calls.append(len(rows))
+            return original_fit(preprocessor, rows)
+
+        with patch.object(cls.linear.Preprocessor, 'fit', counting_fit):
+            shared = cls.train_probabilities(train, evaluation, ['x_signal'], 'pooled', families)
+        self.assertEqual(len(fit_calls), len(list(cls.linear.temporal_cv(train))) + 1)
+        for family in families:
+            np.testing.assert_array_equal(shared[family][0], separate[family][0])
+            self.assertEqual(shared[family][1], separate[family][1])
 
     def test_missing_probability_keys_fail(self):
         row = dict(model='ridge_pooled', fold='fold_1', split='validation',
