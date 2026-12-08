@@ -129,6 +129,24 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(row['high_vol_threshold'], context['pooled_thresholds'][(row['fold'], row['horizon'])])
         p5.validate_splits(self.features, loao)
 
+    def test_market_uses_past_rv_even_without_a_future_label(self):
+        # B has history but no future label at validation time. C is held out.
+        train, val = '2021-05-03T14:00:00+00:00', '2021-05-04T14:00:00+00:00'
+        fold = 'may__loao_C'
+        features = [dict(asset=a, timestamp=t, horizon=5, y_log=-5.,
+                         target_end=t.replace('14:00:', '14:05:'))
+                    for a,t in [('A',train), ('B',train), ('C',val)]]
+        splits = [dict(row, fold=fold, split='train' if row['timestamp']==train else 'validation')
+                  for row in features]
+        history = [dict(asset=a, timestamp=t, horizon=5, baseline_pred_log=math.log(rv+p5.EPSILON))
+                   for t in (train,val) for a,rv in [('A',.1),('B',.3),('C',.9)]]
+        with tempfile.TemporaryDirectory() as tmp:
+            panel = Path(tmp)/'panel.csv'
+            p5.write_csv(panel, history)
+            context = p5.training_context(features, splits, panel=panel)
+        self.assertAlmostEqual(context['market_mean'][fold,5,val], .2)
+        self.assertAlmostEqual(context['regimes'][fold,5][0], .2)
+
 
 if __name__ == '__main__':
     unittest.main()

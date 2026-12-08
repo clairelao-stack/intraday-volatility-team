@@ -43,7 +43,9 @@ def prepare(output):
     p5.validate_splits(rows, loao)
     p5.write_csv(output / 'inner_splits.csv', inner, p5.SPLIT_COLUMNS)
     p5.write_csv(output / 'loao_splits.csv', loao, p5.SPLIT_COLUMNS)
-    p5.write_training_context(output, p5.training_context(rows, outer + inner + loao))
+    panel = ROOT / 'data/panel.csv'
+    p5.write_training_context(output, p5.training_context(rows, outer + inner + loao,
+                                                         panel=panel if panel.is_file() else None))
     (output / 'fixture.json').write_text(json.dumps({
         'purpose': 'P5 integration only; not a frozen research experiment',
         'assets': ['TSLA', 'NVDA', 'AMZN'], 'horizons': [5, 15, 30],
@@ -54,9 +56,15 @@ def prepare(output):
     print(f'Prepared {len(features):,} fixture rows; two expanding folds, inner folds, LOAO and locked test.', flush=True)
 
 
-def evaluate(features, splits, predictions, output, plots=True, include_test=False):
+def evaluate(features, splits, predictions, output, plots=True, include_test=False, panel=None):
     args = [ROOT / 'p5_validation_evaluation.py', 'evaluate', '--features', features,
             '--splits', splits, '--predictions', *predictions, '--output', output]
+    # The three-asset development fixture is built from the team's data directory.
+    if panel is None and (Path(features).parent / 'fixture.json').is_file():
+        source = ROOT / 'data/panel.csv'
+        panel = source if source.is_file() else None
+    if panel is not None:
+        args.extend(['--panel', panel])
     if plots:
         args.append('--plots')
     if include_test:
@@ -100,6 +108,7 @@ if __name__ == '__main__':
     demo.add_argument('--output', type=Path, default=DEFAULT)
     real = sub.add_parser('evaluate', help='evaluate provided files without generating or replacing predictions')
     real.add_argument('--features', type=Path, required=True)
+    real.add_argument('--panel', type=Path, help='Full P1 panel for market regimes')
     real.add_argument('--splits', type=Path, required=True)
     real.add_argument('--predictions', type=Path, nargs='+', required=True)
     real.add_argument('--output', type=Path, required=True)
@@ -110,4 +119,5 @@ if __name__ == '__main__':
         placeholder(args.output.resolve())
     else:
         evaluate(args.features.resolve(), args.splits.resolve(), [p.resolve() for p in args.predictions],
-                 args.output.resolve(), not args.no_plots, args.include_test)
+                 args.output.resolve(), not args.no_plots, args.include_test,
+                 panel=args.panel.resolve() if args.panel else None)

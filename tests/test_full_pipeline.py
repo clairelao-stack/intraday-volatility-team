@@ -1,12 +1,38 @@
 import unittest
+import tempfile
+from pathlib import Path
 
 import pandas as pd
 
-from p5_full import split_batch
+from p5_full import check_policy, split_batch
 from p5_sensitivity import compare
 
 
 class FullStudySplitTests(unittest.TestCase):
+    def test_external_labels_and_features_must_match_policy(self):
+        times = pd.date_range('2021-05-03 14:00', periods=13, freq='min', tz='UTC')
+        rows = pd.DataFrame({'asset': 'A', 'horizon': 5, 'timestamp': times,
+                             'trade_close': 100., 'target_end': times.to_series().shift(-5).array,
+                             'baseline_pred_log': -5.})
+        rows.loc[6, 'trade_close'] = None
+        rows['rv'] = 0.
+        rows['y_log'] = -18.42068074
+        rows.loc[8:, ['rv', 'y_log']] = None
+        with tempfile.TemporaryDirectory() as tmp:
+            panel, features = Path(tmp)/'panel.csv', Path(tmp)/'features.csv'
+            rows.to_csv(panel, index=False)
+            rows.iloc[:8].to_csv(features, index=False)
+            check_policy(panel, features, 'relaxed', [5])
+            with self.assertRaisesRegex(ValueError, 'strict'):
+                check_policy(panel, None, 'strict', [5])
+            rows.loc[1:6, ['target_end', 'rv', 'y_log']] = None
+            rows.to_csv(panel, index=False)
+            check_policy(panel, None, 'strict', [5])
+            with self.assertRaisesRegex(ValueError, 'relaxed'):
+                check_policy(panel, None, 'relaxed', [5])
+            with self.assertRaisesRegex(ValueError, 'P2 features'):
+                check_policy(panel, features, 'strict', [5])
+
     def test_purged_comparison_excludes_sparse_validation_asset_and_july(self):
         rows = []
         def add(asset, stamp):

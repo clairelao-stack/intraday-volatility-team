@@ -55,10 +55,16 @@ def candidates(family):
 def fit_probability(family, params, x, y, evaluation):
     if len(np.unique(y)) == 1:
         return np.full(len(evaluation), float(y[0]))
-    model = (tree.create_classifier(params) if family == 'xgboost' else
-             LogisticRegression(penalty='l2' if family == 'ridge' else 'l1',
-                                C=params['C'], solver='liblinear', max_iter=10000,
-                                random_state=42))
+    if family == 'xgboost':
+        model = tree.create_classifier(params)
+    else:
+        # scikit-learn 1.8+ uses l1_ratio. Older versions still require penalty.
+        if LogisticRegression().get_params().get('penalty', 'deprecated') == 'deprecated':
+            regularization = {'l1_ratio': 0 if family == 'ridge' else 1}
+        else:
+            regularization = {'penalty': 'l2' if family == 'ridge' else 'l1'}
+        model = LogisticRegression(C=params['C'], solver='liblinear', max_iter=10000,
+                                   random_state=42, **regularization)
     with warnings.catch_warnings():
         warnings.simplefilter('error', ConvergenceWarning)
         model.fit(x, y)

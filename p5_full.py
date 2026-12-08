@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -90,13 +91,57 @@ def split_batch(rows, window, horizon, held=None, train_stride=1):
     return split.assign(fold=fold), coverage
 
 
-def prepare_panel(source, destination, *, final=False):
-    """Filter a newly generated P1 panel without editing the source or P1/P2."""
+def prepare_panel(archive, destination, policy, *, final=False):
+    """Apply the study cutoff before P1 constructs any forward labels."""
     cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
-    for i, rows in enumerate(pd.read_csv(source, chunksize=50000, dtype=str, keep_default_na=False)):
-        local = pd.to_datetime(rows.timestamp, utc=True).dt.tz_convert('America/New_York')
-        selected = rows.loc[(local < cutoff) & (local.dt.dayofweek < 5)]
-        selected.to_csv(destination, mode='a' if i else 'w', header=(i == 0), index=False)
+    with zipfile.ZipFile(archive) as zf:
+        assets = sorted(name[:-4] for name in zf.namelist() if name.endswith('.csv'))
+        for i, asset in enumerate(assets):
+            bars, _ = p1_data.clean_asset(zf, asset)
+            bars = bars.loc[(bars.index < cutoff) & (bars.index.dayofweek < 5)]
+            rows, _ = p1_data.to_panel_rows(bars, max_missing=0 if policy == 'strict' else None)
+            rows.to_csv(destination, mode='a' if i else 'w', header=(i == 0),
+                        index=False, float_format='%.12g')
+            print(f'Prepared {asset}: {len(rows):,} panel rows', flush=True)
+
+
+def check_policy(panel, features, policy, horizons, *, final=False):
+    """Check external P1 labels and the matching model-ready P2 rows."""
+    cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
+
+    def read(path, extra=()):
+        rows = pd.read_csv(path, usecols=[*KEY, *p2_features.LABELS, *extra])
+        for col in ('timestamp', 'target_end'):
+            rows[col] = pd.to_datetime(rows[col], utc=True)
+        rows = rows.loc[rows.horizon.isin(horizons) & (rows.timestamp < cutoff)]
+        return rows.sort_values(KEY).reset_index(drop=True)
+
+    rows = read(panel, ['trade_close'])
+    if set(rows.horizon) != set(horizons) or rows.duplicated(KEY).any():
+        raise ValueError('Check P1 panel for missing horizons or duplicate asset/minute/horizon keys')
+    for h, bars in rows.groupby('horizon'):
+        day = bars.timestamp.dt.tz_convert('America/New_York').dt.normalize()
+        sessions = bars.groupby([bars.asset, day])
+        end = bars.timestamp + pd.Timedelta(minutes=h)
+        # The row H steps ahead must be exactly H minutes later in the same session.
+        valid = sessions.timestamp.shift(-h).eq(end)
+        if policy == 'strict':
+            # Every price from t through t+H must be observed.
+            valid &= bars.trade_close.notna().rolling(h + 1).sum().shift(-h).eq(h + 1)
+        else:
+            valid &= sessions.trade_close.ffill().notna()
+        if (not bars.target_end.equals(end.where(valid))
+                or not bars.rv.notna().equals(valid) or not bars.y_log.notna().equals(valid)):
+            raise ValueError(f'P1 panel does not match --policy {policy} at H={h}. Rebuild P1 and P2.')
+
+    if features is not None:
+        expected = rows.dropna(subset=p2_features.LABELS).set_index(KEY)
+        actual = read(features).set_index(KEY)
+        try:
+            pd.testing.assert_frame_equal(expected[p2_features.LABELS], actual[p2_features.LABELS],
+                                          check_dtype=False, check_exact=False, rtol=1e-8, atol=1e-10)
+        except AssertionError:
+            raise ValueError('P2 features do not match the selected P1 panel. Rebuild P2.') from None
 
 
 def horizon_files(source, directory, horizons, columns=None, *, final=False):
@@ -109,7 +154,7 @@ def horizon_files(source, directory, horizons, columns=None, *, final=False):
     return paths
 
 
-def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, held=None):
+def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, held=None, *, history):
     from p5_classification import train_files
 
     final = scenario == 'final_test'
@@ -141,7 +186,8 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
                                   final_test=final, loaded=loaded)
             predictions.extend(trained.values())
         del loaded
-        evaluate(feature_file, split_path, predictions, output / 'evaluation', include_test=final)
+        evaluate(feature_file, split_path, predictions, output / 'evaluation',
+                 include_test=final, panel=history)
     audit = pd.read_csv(output / 'evaluation/comparison_audit.csv')
     metadata = json.loads((output / 'evaluation/metadata.json').read_text())
     modes = 1 if p3_linear.fixed_pooled_profile() else (2 if held else 3)
@@ -246,22 +292,22 @@ def run(args):
     if previous and not external:
         panel, features = Path(previous['panel']), Path(previous['features'])
         external = previous.get('external', False)
-    elif args.features:
-        if not args.panel:
-            raise ValueError('Pass --panel with an existing --features file')
-        panel, features = args.panel.resolve(), args.features.resolve()
+        if external and not set(args.horizons).issubset(previous['horizons']):
+            check_policy(panel, features, args.policy, args.horizons, final=final)
     else:
-        if features.exists() or (panel.exists() and not args.panel):
+        if args.features and not args.panel:
+            raise ValueError('Pass --panel with an existing --features file')
+        if not args.features and (features.exists() or (panel.exists() and not args.panel)):
             raise ValueError('Prepared files already exist; pass them explicitly or change --output')
         if args.panel:
             panel = args.panel.resolve()
+            check_policy(panel, args.features, args.policy, args.horizons, final=final)
         else:
-            # Team P1 has no cutoff argument. Keep only in-period weekdays for P2.
-            with TemporaryDirectory(dir=output) as temp:
-                source = Path(temp) / 'raw_panel.csv'
-                p1_data.run(out_path=source, max_missing=0 if args.policy == 'strict' else None)
-                prepare_panel(source, panel, final=final)
-        p2_features.run(panel, features, model_ready=True)
+            prepare_panel(raw, panel, args.policy, final=final)
+        if args.features:
+            features = args.features.resolve()
+        else:
+            p2_features.run(panel, features, model_ready=True)
     manifest = {'policy': args.policy, 'max_missing': POLICIES[args.policy],
                 'panel': str(panel), 'panel_sha256': digest(panel),
                 'features': str(features), 'features_sha256': digest(features),
@@ -273,7 +319,7 @@ def run(args):
                 'held_assets': args.held_assets,
                 'final_test_locked': not final}
     if previous:
-        for key in ('panel_sha256', 'features_sha256', 'raw_sha256', 'code', 'profile', 'train_stride'):
+        for key in ('policy', 'panel_sha256', 'features_sha256', 'raw_sha256', 'code', 'profile', 'train_stride'):
             if previous.get(key) != manifest[key]:
                 raise ValueError(f'{key} changed. Keep old results and choose a separate --output directory.')
     if not previous or not final:
@@ -282,6 +328,11 @@ def run(args):
     with TemporaryDirectory(dir=output) as directory:
         scratch = Path(directory)
         base = horizon_files(features, scratch, args.horizons, columns, final=final)
+        if args.stage != 'coverage':
+            # Read P1 just once for all ordinary and held-out batches.
+            history_dir = scratch / 'history'
+            history_dir.mkdir()
+            history = horizon_files(panel, history_dir, args.horizons, [*KEY, 'baseline_pred_log'], final=final)
         held_tasks = {}
         for h, path in base.items():
             rows = pd.read_csv(path, usecols=[*KEY, 'target_end'])
@@ -289,7 +340,7 @@ def run(args):
                 raise ValueError(f'Full study requires 17 input assets at H={h}')
             if final:
                 splits, coverage = split_batch(rows, 'final_test', h)
-                run_batch(output / f'h{h}', path, splits, 'final_test', coverage)
+                run_batch(output / f'h{h}', path, splits, 'final_test', coverage, history=history[h])
                 continue
             for window in args.windows:
                 if args.stage == 'coverage' or 'expanding' in args.scenarios:
@@ -299,7 +350,7 @@ def run(args):
                         target.mkdir(parents=True, exist_ok=True)
                         coverage.to_csv(target / 'coverage.csv', index=False)
                     else:
-                        run_batch(target, path, splits, 'expanding', coverage)
+                        run_batch(target, path, splits, 'expanding', coverage, history=history[h])
                 if args.stage == 'run' and 'loao' in args.scenarios:
                     # Only label a run LOAO when all 16 other assets have usable training data.
                     train, validation = time_rows(rows, window, h)
@@ -335,7 +386,7 @@ def run(args):
                     rows = pd.read_csv(base[h], usecols=[*KEY, 'target_end'])
                     splits, coverage = split_batch(rows, window, h, asset, args.train_stride)
                     run_batch(output / 'loao' / window / f'h{h}' / asset,
-                              base[h], splits, 'loao', coverage, by_horizon[h], asset)
+                              base[h], splits, 'loao', coverage, by_horizon[h], asset, history=history[h])
     if args.stage == 'coverage':
         print(f'Coverage tables saved in {output / "expanding"}')
     else:

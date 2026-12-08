@@ -338,7 +338,16 @@ def quantile(values, q):
     return values[low] + (values[high]-values[low])*(position-low)
 
 
-def training_context(features, splits, epsilon=EPSILON):
+def market_history(panel, splits):
+    """Use all assets at each split time, even when a future label is missing."""
+    needed = {row_key(row)[1:] for row in splits}
+    with Path(panel).open(encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            if row["baseline_pred_log"] and row_key(row)[1:] in needed:
+                yield row
+
+
+def training_context(features, splits, epsilon=EPSILON, panel=None):
     lookup = validate_splits(features,splits)
     asset_rv, pooled_rv = defaultdict(list), defaultdict(list)
     train_times, train_assets = defaultdict(set), defaultdict(set)
@@ -356,8 +365,11 @@ def training_context(features, splits, epsilon=EPSILON):
     pooled = {key: quantile(values,.9) for key,values in pooled_rv.items()}
     # In LOAO, omit held-out assets from the regime proxy as well.
     past = defaultdict(dict)
-    for row in features:
-        value = row.get("x_past_log_rv", row.get("baseline_pred_log"))
+    history = market_history(panel, splits) if panel is not None else features
+    for row in history:
+        value = row.get("baseline_pred_log")
+        if panel is None:
+            value = row.get("x_past_log_rv", value)
         if value in (None, ""):
             raise ValueError("市场状态需要过去 RV（x_past_log_rv 或 baseline_pred_log）")
         past[(int(row["horizon"]),row_key(row)[1])][row["asset"]] = volatility(value,epsilon)
@@ -368,6 +380,8 @@ def training_context(features, splits, epsilon=EPSILON):
                 available = [value for asset,value in values.items() if asset in assets]
                 if available:
                     market_mean[(fold,horizon,timestamp)] = sum(available)/len(available)
+        if any((fold,horizon,t) not in market_mean for t in train_times[(fold,horizon)]):
+            raise ValueError("市场状态缺少训练期历史波动率，请核对 P1 panel 与 splits")
         values = [market_mean[(fold,horizon,t)] for t in train_times[(fold,horizon)]]
         regimes[(fold,horizon)] = (quantile(values,1/3),quantile(values,2/3))
     return {"thresholds":thresholds,"pooled_thresholds":pooled,"regimes":regimes,"market_mean":market_mean}
@@ -565,13 +579,14 @@ def write_training_context(output, context):
 
 
 def evaluate(predictions, features, splits, output, include_test=False, plots=False,
-             probability_threshold=.5, bins=10, epsilon=EPSILON, variance_floor=VARIANCE_FLOOR):
+             probability_threshold=.5, bins=10, epsilon=EPSILON, variance_floor=VARIANCE_FLOOR,
+             panel=None):
     positive(epsilon,"epsilon");positive(variance_floor,"variance_floor")
     if not 0 <= probability_threshold <= 1 or bins < 1:
         raise ValueError("概率阈值必须在 [0,1]，校准分箱数必须为正")
     features=check_features(features,epsilon)
     aligned,audit=align_predictions(predictions,features,splits,include_test)
-    context=training_context(features,splits,epsilon)
+    context=training_context(features,splits,epsilon,panel=panel)
     rows=attach_context(aligned,context,epsilon)
     regression,classification,calibration,curves=grouped_results(rows,probability_threshold,bins,epsilon,variance_floor)
     output=Path(output);output.mkdir(parents=True,exist_ok=True)
@@ -589,6 +604,7 @@ def evaluate(predictions, features, splits, output, include_test=False, plots=Fa
               "qlike":"v/vhat - log(v/vhat) - 1; both variances floored; v=(exp(y_log)-epsilon)_+^2",
               "pr_auc":"non-interpolated average precision; undefined if no positives",
               "market_regime":"mean contemporaneous PAST RV across available training assets; held-out assets excluded; train-only terciles, equal weight per timestamp",
+              "market_history_source":"panel" if panel is not None else "features (coverage may depend on label availability)",
               "unseen_asset_threshold":"pooled training RV per fold/H; never fit held-out asset thresholds",
               "undefined_metrics":"empty CSV cells / JSON null; never replaced by zero",
               "classification_models_missing_probabilities":sorted({r["model"] for r in rows if r.get("p_high") in (None,"")}),
@@ -648,8 +664,14 @@ def main():
     evaluation.add_argument("--fold",help="大数据时按单个 fold 评估")
     for subparser in (split_parser,evaluation):
         subparser.add_argument("--output",type=Path,default=argparse.SUPPRESS)
+        subparser.add_argument("--panel",type=Path,help="用于市场波动分组的完整 P1 面板，保留无未来标签的分钟")
     evaluation.add_argument("--plots",action="store_true",default=argparse.SUPPRESS)
     args=parser.parse_args()
+    if args.command in ("splits", "evaluate") and args.panel is None:
+        if args.features.resolve() == ROOT/"data/features.csv" and (ROOT/"data/panel.csv").is_file():
+            args.panel = ROOT/"data/panel.csv"
+        else:
+            print("未提供 --panel，市场波动分组仅使用特征表中的资产。正式评估请传入完整 P1 面板。")
     try:
         if args.demo:
             if args.command:
@@ -669,7 +691,7 @@ def main():
                 loao=make_loao_splits(rows)
                 write_csv(output/"loao_splits.csv",loao,SPLIT_COLUMNS)
                 context_splits.extend(loao)
-            write_training_context(output,training_context(features,context_splits))
+            write_training_context(output,training_context(features,context_splits,panel=args.panel))
             counts=defaultdict(int)
             for row in rows:
                 counts[(row["fold"],row["split"],row["asset"],row["horizon"])]+=1
@@ -683,10 +705,12 @@ def main():
             features=read_csv(args.features,FEATURE_INPUT_COLUMNS,predicate=lambda row:(row_key(row)[1],int(row["horizon"])) in needed)
             predictions=[row for path in args.predictions for row in read_csv(path,predicate=selected)]
             output=args.output or ROOT/"results/p5_evaluation"
-            result=evaluate(predictions,features,splits,output,args.include_test,args.plots,args.probability_threshold,args.bins,args.epsilon,args.variance_floor)
+            result=evaluate(predictions,features,splits,output,args.include_test,args.plots,args.probability_threshold,args.bins,args.epsilon,args.variance_floor,panel=args.panel)
             metadata=result["metadata"]
             metadata["selection"]={"fold":args.fold,"horizon":args.horizon}
             metadata["input_sha256"]={str(path):file_sha256(path) for path in [args.features,args.splits,*args.predictions]}
+            if args.panel:
+                metadata["input_sha256"][str(args.panel)]=file_sha256(args.panel)
             (output/"metadata.json").write_text(json.dumps(metadata,ensure_ascii=False,indent=2)+"\n")
             print(f"评估完成：{output.resolve()}；共同样本 {metadata['evaluated_n']} 条模型预测。")
             if metadata["classification_models_missing_probabilities"]:
