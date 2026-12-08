@@ -21,7 +21,8 @@ SOURCE_TZ = "America/New_York"   # Time zone of the raw timestamps. The raw file
 COMMON_TZ = "America/New_York"   # Time zone used internally (trading days, regular session)
 HORIZONS = (5, 15, 30)           # Forecast horizons H (minutes)
 EPS = 1e-8                       # y_log = log(rv + EPS)
-MAX_MISSING = None                  # CLI: --max-missing
+MAX_MISSING = None               # CLI: --max-missing
+MAX_GAP_RUN = 5                  # max consecutive no-trade minutes tolerated in a window (None = no limit); 
 INVALID_LABELS = "blank"         # CLI: --invalid
 
 RTH_OPEN, RTH_CLOSE = "09:30", "16:00"          # Regular session: bar start time in [09:30, 16:00)
@@ -186,10 +187,17 @@ def flag_forward_windows(df, horizons=HORIZONS):
     prev_traded = out["traded"].groupby(out["date"], sort=False).shift(1, fill_value=False)
     gap = (~(out["traded"] & prev_traded)).astype(int)                    # the return of minute j is not a genuine 1-min return
     cs = gap.groupby(out["date"], sort=False).cumsum()
+    block = (out["traded"].ne(out["traded"].shift(1)) | out["date"].ne(out["date"].shift(1))).cumsum()
+    run_len = (~out["traded"]).astype(int).groupby(block).transform("sum").to_numpy(dtype=float)
+    assert len(out) % N_RTH_MIN == 0, "flag_forward_windows expects full 390-minute days (use to_session_grid)"
+    run_len = run_len.reshape(-1, N_RTH_MIN)                              # one row per day
     for H in horizons:
         ok = (out["min_since_open"] + H) <= (N_RTH_MIN - 1)
         fut = cs.groupby(out["date"], sort=False).shift(-H) - cs          # count over j = t+1..t+H
         out[f"fwd_ok_{H}"] = ok
+        win = np.full(run_len.shape, np.nan)                              # max run length over minutes t..t+H
+        win[:, :N_RTH_MIN - H] = np.lib.stride_tricks.sliding_window_view(run_len, H + 1, axis=1).max(axis=2)
+        out[f"fwd_maxrun_{H}"] = pd.Series(win.ravel(), index=out.index).where(ok)
         out[f"fwd_gaps_{H}"] = fut.where(ok)
     return out
 
@@ -216,7 +224,7 @@ def clean_asset(zf, asset):
 
 # Labels: rv, y_log, target_end, baseline_pred_log (the convention in README section 3)
 
-def label_columns(df, H, max_missing=MAX_MISSING, eps=EPS):
+def label_columns(df, H, max_missing=MAX_MISSING, eps=EPS, max_gap_run=MAX_GAP_RUN):
     """Labels for one asset and one H (same index as df):
       rv                 = sqrt( r_{t+1}^2 + ... + r_{t+H}^2 ), within the day
       y_log              = log(rv + eps)
@@ -234,6 +242,8 @@ def label_columns(df, H, max_missing=MAX_MISSING, eps=EPS):
     valid = df[f"fwd_ok_{H}"] & (fwd_nan == 0)
     if max_missing is not None:
         valid &= df[f"fwd_gaps_{H}"] <= max_missing
+    if max_gap_run is not None:
+        valid &= df[f"fwd_maxrun_{H}"] <= max_gap_run
     rv = np.sqrt(fwd_sq.clip(lower=0.0)).where(valid)
     past_sq = c_sq - by_day(c_sq).shift(H)                       # sum of r^2 over (t-H, t]; NaN for the first H minutes
     past_nan = c_nan - by_day(c_nan).shift(H)
@@ -248,7 +258,7 @@ def iso_utc(ts):
     return pd.Series(ts).dt.tz_convert("UTC").dt.strftime("%Y-%m-%dT%H:%M:%S") + "+00:00"
 
 
-def to_panel_rows(df, horizons=HORIZONS, max_missing=MAX_MISSING, invalid=INVALID_LABELS):
+def to_panel_rows(df, horizons=HORIZONS, max_missing=MAX_MISSING, invalid=INVALID_LABELS, max_gap_run=MAX_GAP_RUN):
     """Minute-level table -> long table for panel.csv (one row per asset, minute and H).
     Returns (table, label-coverage dict)."""
     assert invalid in ("blank", "drop"), "invalid must be 'blank' or 'drop'"
@@ -257,7 +267,7 @@ def to_panel_rows(df, horizons=HORIZONS, max_missing=MAX_MISSING, invalid=INVALI
     values = df[VALUE_COLUMNS].reset_index(drop=True)
     parts, coverage = [], {}
     for H in horizons:
-        lab = label_columns(df, H, max_missing)
+        lab = label_columns(df, H, max_missing, max_gap_run = max_gap_run)
         head = pd.DataFrame({"asset": asset, "timestamp": ts_utc, "horizon": H})
         tail = pd.DataFrame({"target_end": iso_utc(lab["target_end"]).to_numpy(), "rv": lab["rv"].to_numpy(),
                              "y_log": lab["y_log"].to_numpy(), "baseline_pred_log": lab["baseline_pred_log"].to_numpy()})
@@ -283,7 +293,7 @@ def check_header(path):
         raise ValueError(f"Columns do not match examples/panel.csv:\n  expected {expected}\n  got      {got}")
 
 
-def run(zip_path=None, out_path=None, assets=None, max_missing=MAX_MISSING, invalid=INVALID_LABELS):
+def run(zip_path=None, out_path=None, assets=None, max_missing=MAX_MISSING, invalid=INVALID_LABELS, max_gap_run=MAX_GAP_RUN):
     """Real-data pipeline: read data/intraday.zip, clean, compute labels, write data/panel.csv."""
     if pd is None:
         raise SystemExit("The real pipeline needs pandas / numpy: python -m pip install -r requirements.txt")
@@ -301,7 +311,7 @@ def run(zip_path=None, out_path=None, assets=None, max_missing=MAX_MISSING, inva
             raise SystemExit(f"These assets are not in the zip: {unknown}; available: {names}")
         for a in todo:
             df, diag = clean_asset(zf, a)
-            rows, coverage = to_panel_rows(df, HORIZONS, max_missing, invalid)
+            rows, coverage = to_panel_rows(df, HORIZONS, max_missing, invalid, max_gap_run)
             rows.to_csv(out_path, mode="w" if first else "a", header=first, index=False, float_format="%.12g")
             first = False
             diag.update(coverage); diag["panel_rows"] = len(rows)
@@ -335,10 +345,14 @@ if __name__ == "__main__":
     parser.add_argument("--max-missing", type=int, default=-1 if MAX_MISSING is None else MAX_MISSING,
                         help="number of returns touching a no-trade minute allowed in a label window "
                              "(default -1 = no limit; 0 = no missing minute allowed)")
+    parser.add_argument("--max-gap-run", type=int, default=-1 if MAX_GAP_RUN is None else MAX_GAP_RUN,
+                        help="longest run of consecutive no-trade minutes a label window may touch "
+                             "(default 5; -1 = no limit)")
     parser.add_argument("--invalid", choices=["blank", "drop"], default=INVALID_LABELS,
                         help="rows with an invalid label: blank = keep and leave the labels empty (default), drop = delete")
     args = parser.parse_args()
     if args.demo:
         demo()
     else:
-        run(args.zip, args.out, args.assets, None if args.max_missing < 0 else args.max_missing, args.invalid)
+        run(args.zip, args.out, args.assets, None if args.max_missing < 0 else args.max_missing, args.invalid,
+        None if args.max_gap_run < 0 else args.max_gap_run)
