@@ -112,7 +112,6 @@ def activity_features(bars, segments, windows, minute_since_open):
         totals = trailing(activity, segments, window).sum().droplevel(0)
         for name in activity:
             columns[f"x_{name}_sum_{window}m"] = totals[name]
-            columns[f"x_{name}_mean_{window}m"] = totals[name] / window
         # End the comparison window one bar before the current bar.
         previous_mean = (totals["trade_volume"] / window).groupby(segments, sort=False).shift()
         columns[f"x_volume_acceleration_{window}m"] = volume / previous_mean.where(previous_mean > 0) - 1
