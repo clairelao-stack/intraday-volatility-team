@@ -38,11 +38,14 @@ python -m unittest discover -s tests -v
 
 The workflow extracts TSLA, NVDA, and AMZN observations from May 17 through June 2, 2021, inclusive, for H=5/15/30. It creates two expanding-window validation folds covering May 24 and June 1, one inner fold per development fold, and LOAO splits for each asset. June 2 is reserved as a locked test partition in this integration fixture; no test predictions are generated or evaluated. These dates are not the project's final research schedule.
 
+The fixture requires `data/panel.csv` for market regimes (`--panel` can select another P1 panel). Preparation saves only the needed historical rows in `panel_history.csv`; later fixture evaluations reuse that pinned file and check its hash. Rebuild the fixture if the saved history changes.
+
 There are 10 placeholder model names: one historical baseline and three training-mode labels for each of Ridge, Lasso, and XGBoost (`per_asset`, `pooled`, `pooled_id_normalized`). Predictions use historical log RV plus fixed offsets; probabilities use a logistic transformation relative to a training-period threshold. No models or normalization procedures are fitted, and validation labels do not determine predictions. All names begin with `DEMO_`, and evaluation metadata records `synthetic_only=true`.
 
 Outputs under `results/p5_integration/` include:
 
 - `features.csv`, `splits.csv`, `inner_splits.csv`, and `loao_splits.csv`: fixture inputs and partitions.
+- `panel_history.csv`: the pinned P1 market history used by fixture evaluations.
 - `training_thresholds.csv` and `market_regime_cutoffs.csv`: values estimated from each fold's training observations.
 - `expanding/`, `inner/`, and `loao/`: placeholder prediction files and their `evaluation/` directories.
 - `fixture.json` and `integration_summary.json`: configuration and completed checks.

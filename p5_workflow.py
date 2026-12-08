@@ -1,5 +1,6 @@
 """P5 end-to-end contract exercise, then the same evaluator for real predictions."""
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -17,12 +18,24 @@ def command(*args):
     subprocess.run([sys.executable, *map(str, args)], check=True, cwd=ROOT)
 
 
-def _fixture_panel():
-    panel = ROOT / 'data/panel.csv'
-    return panel if panel.is_file() else None
+def _fixture_history(output, panel, splits):
+    import p5_validation_evaluation as p5
+
+    panel = Path(panel).resolve()
+    if not panel.is_file():
+        raise FileNotFoundError(f'P5 fixture requires the P1 panel: {panel}')
+    history = output / 'panel_history.csv'
+    columns = ['asset', 'timestamp', 'horizon', 'baseline_pred_log']
+    with history.open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for row in p5.market_history(panel, splits):
+            writer.writerow({column: row[column] for column in columns})
+    return history, {'source_panel': str(panel), 'file': history.name,
+                     'sha256': p5.file_sha256(history)}
 
 
-def prepare(output):
+def prepare(output, panel=ROOT / 'data/panel.csv'):
     import pandas as pd
     import p5_validation_evaluation as p5
     output.mkdir(parents=True, exist_ok=True)
@@ -48,13 +61,15 @@ def prepare(output):
     p5.validate_splits(rows, loao)
     p5.write_csv(output / 'inner_splits.csv', inner, p5.SPLIT_COLUMNS)
     p5.write_csv(output / 'loao_splits.csv', loao, p5.SPLIT_COLUMNS)
-    context = p5.training_context(rows, outer + inner + loao, panel=_fixture_panel())
+    history, provenance = _fixture_history(output, panel, outer + inner + loao)
+    context = p5.training_context(rows, outer + inner + loao, panel=history)
     p5.write_training_context(output, context)
     (output / 'fixture.json').write_text(json.dumps({
         'purpose': 'P5 integration only; not a frozen research experiment',
         'assets': ['TSLA', 'NVDA', 'AMZN'], 'horizons': [5, 15, 30],
         'validation_windows': windows, 'final_test': final_test,
         'gap_minutes': 30, 'final_test_predictions_generated': False,
+        'market_history': provenance,
         'loao_note': 'Tests P5 split/threshold contracts only. Real LOAO models must rebuild P2 peers with --exclude-peer.',
     }, indent=2) + '\n')
     print(f'Prepared {len(features):,} fixture rows; two expanding folds, inner folds, LOAO and locked test.', flush=True)
@@ -64,7 +79,15 @@ def evaluate(features, splits, predictions, output, plots=True, include_test=Fal
     args = [ROOT / 'p5_validation_evaluation.py', 'evaluate', '--features', features,
             '--splits', splits, '--predictions', *predictions, '--output', output]
     if panel is None and (Path(features).parent / 'fixture.json').is_file():
-        panel = _fixture_panel()
+        from p5_validation_evaluation import file_sha256
+
+        fixture_dir = Path(features).parent
+        provenance = json.loads((fixture_dir / 'fixture.json').read_text()).get('market_history')
+        if provenance is None:
+            raise ValueError('Fixture has no pinned market history; rebuild it with placeholder.')
+        panel = fixture_dir / provenance['file']
+        if not panel.is_file() or file_sha256(panel) != provenance['sha256']:
+            raise ValueError('Fixture market history is missing or changed; rebuild it with placeholder.')
     if panel is not None:
         args.extend(['--panel', panel])
     if plots:
@@ -74,9 +97,9 @@ def evaluate(features, splits, predictions, output, plots=True, include_test=Fal
     command(*args)
 
 
-def placeholder(output):
+def placeholder(output, panel=ROOT / 'data/panel.csv'):
     import p5_validation_evaluation as p5
-    prepare(output)
+    prepare(output, panel)
     summary = {}
     for name, split_name in [('expanding', 'splits.csv'), ('loao', 'loao_splits.csv'),
                              ('inner', 'inner_splits.csv')]:
@@ -108,6 +131,8 @@ if __name__ == '__main__':
     sub = parser.add_subparsers(dest='step', required=True)
     demo = sub.add_parser('placeholder', help='build real-data fixture and run all placeholder contracts')
     demo.add_argument('--output', type=Path, default=DEFAULT)
+    demo.add_argument('--panel', type=Path, default=ROOT / 'data/panel.csv',
+                      help='P1 panel used to pin fixture market history')
     real = sub.add_parser('evaluate', help='evaluate provided files without generating or replacing predictions')
     real.add_argument('--features', type=Path, required=True)
     real.add_argument('--panel', type=Path, help='Full P1 panel for market regimes')
@@ -118,7 +143,7 @@ if __name__ == '__main__':
     real.add_argument('--include-test', action='store_true')
     args = parser.parse_args()
     if args.step == 'placeholder':
-        placeholder(args.output.resolve())
+        placeholder(args.output.resolve(), args.panel.resolve())
     else:
         evaluate(args.features.resolve(), args.splits.resolve(), [p.resolve() for p in args.predictions],
                  args.output.resolve(), not args.no_plots, args.include_test,
