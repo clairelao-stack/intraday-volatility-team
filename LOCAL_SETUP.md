@@ -105,9 +105,4 @@ comparison. Thresholds and preprocessing are fitted on the selected
 training rows, and coverage records the selected rows per asset.
 
 To run only selected held-out assets, use `--scenarios loao --held-assets ABR NVDA`.
-A full LOAO sweep omits `--held-assets`. For label sensitivity, run the same
-window, horizon, and model profile under both policies. Use
-`python p5_sensitivity.py --strict STRICT_BATCH --relaxed RELAXED_BATCH --out matched.csv`
-to compare predictions on matched validation rows. Its average precision
-uses a common event definition based on the strict training thresholds.
-The individual P5 evaluations use each policy's own training thresholds.
+A full LOAO sweep omits `--held-assets`.

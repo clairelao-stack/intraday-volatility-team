@@ -5,7 +5,6 @@ from pathlib import Path
 import pandas as pd
 
 from p5_full import check_policy, split_batch
-from p5_sensitivity import compare
 
 
 class FullStudySplitTests(unittest.TestCase):
@@ -64,19 +63,3 @@ class FullStudySplitTests(unittest.TestCase):
         held, _ = split_batch(data, 'june', 30, held='A')
         self.assertEqual(set(held.loc[held.split.eq('validation'), 'asset']), {'A'})
         self.assertNotIn('A', set(held.loc[held.split.eq('train'), 'asset']))
-
-    def test_sensitivity_matches_validation_keys_and_uses_strict_event(self):
-        columns = ['fold', 'split', 'asset', 'timestamp', 'horizon', 'model',
-                   'y_log', 'y_pred_log', 'p_high', 'high_vol_threshold']
-        strict = pd.DataFrame([
-            ['june', 'validation', 'A', '2021-06-02T15:00:00Z', 30, 'ridge', -3., -3., .9, .02],
-            ['june', 'validation', 'A', '2021-06-02T15:01:00Z', 30, 'ridge', -5., -5., .1, .02],
-        ], columns=columns)
-        relaxed = strict.copy()
-        relaxed['high_vol_threshold'] = 1.
-        relaxed.loc[2] = relaxed.loc[0]
-        relaxed.loc[2, 'asset'] = 'TGP'
-        row = compare(strict, relaxed).iloc[0]
-        self.assertEqual(row.common_rows, 2)
-        self.assertEqual(row.relaxed_rows, 3)
-        self.assertEqual(row.relaxed_ap_at_strict_event, 1.)
