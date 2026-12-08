@@ -58,13 +58,12 @@ def fit_probability(family, params, x, y, evaluation):
     if family == 'xgboost':
         model = tree.create_classifier(params)
     else:
+        model = LogisticRegression(C=params['C'], solver='liblinear', max_iter=10000, random_state=42)
         # scikit-learn 1.8+ uses l1_ratio. Older versions still require penalty.
-        if LogisticRegression().get_params().get('penalty', 'deprecated') == 'deprecated':
-            regularization = {'l1_ratio': 0 if family == 'ridge' else 1}
+        if getattr(model, 'penalty', 'deprecated') == 'deprecated':
+            model.set_params(l1_ratio=0 if family == 'ridge' else 1)
         else:
-            regularization = {'penalty': 'l2' if family == 'ridge' else 'l1'}
-        model = LogisticRegression(C=params['C'], solver='liblinear', max_iter=10000,
-                                   random_state=42, **regularization)
+            model.set_params(penalty='l2' if family == 'ridge' else 'l1')
     with warnings.catch_warnings():
         warnings.simplefilter('error', ConvergenceWarning)
         model.fit(x, y)

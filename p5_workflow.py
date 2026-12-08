@@ -17,6 +17,11 @@ def command(*args):
     subprocess.run([sys.executable, *map(str, args)], check=True, cwd=ROOT)
 
 
+def _fixture_panel():
+    panel = ROOT / 'data/panel.csv'
+    return panel if panel.is_file() else None
+
+
 def prepare(output):
     import pandas as pd
     import p5_validation_evaluation as p5
@@ -43,9 +48,8 @@ def prepare(output):
     p5.validate_splits(rows, loao)
     p5.write_csv(output / 'inner_splits.csv', inner, p5.SPLIT_COLUMNS)
     p5.write_csv(output / 'loao_splits.csv', loao, p5.SPLIT_COLUMNS)
-    panel = ROOT / 'data/panel.csv'
-    p5.write_training_context(output, p5.training_context(rows, outer + inner + loao,
-                                                         panel=panel if panel.is_file() else None))
+    context = p5.training_context(rows, outer + inner + loao, panel=_fixture_panel())
+    p5.write_training_context(output, context)
     (output / 'fixture.json').write_text(json.dumps({
         'purpose': 'P5 integration only; not a frozen research experiment',
         'assets': ['TSLA', 'NVDA', 'AMZN'], 'horizons': [5, 15, 30],
@@ -59,10 +63,8 @@ def prepare(output):
 def evaluate(features, splits, predictions, output, plots=True, include_test=False, panel=None):
     args = [ROOT / 'p5_validation_evaluation.py', 'evaluate', '--features', features,
             '--splits', splits, '--predictions', *predictions, '--output', output]
-    # The three-asset development fixture is built from the team's data directory.
     if panel is None and (Path(features).parent / 'fixture.json').is_file():
-        source = ROOT / 'data/panel.csv'
-        panel = source if source.is_file() else None
+        panel = _fixture_panel()
     if panel is not None:
         args.extend(['--panel', panel])
     if plots:

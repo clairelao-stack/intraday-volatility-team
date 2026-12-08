@@ -367,23 +367,26 @@ def training_context(features, splits, epsilon=EPSILON, panel=None):
     past = defaultdict(dict)
     history = market_history(panel, splits) if panel is not None else features
     for row in history:
-        value = row.get("baseline_pred_log")
-        if panel is None:
-            value = row.get("x_past_log_rv", value)
+        if panel is None and "x_past_log_rv" in row:
+            value = row["x_past_log_rv"]
+        else:
+            value = row.get("baseline_pred_log")
         if value in (None, ""):
             raise ValueError("市场状态需要过去 RV（x_past_log_rv 或 baseline_pred_log）")
-        past[(int(row["horizon"]),row_key(row)[1])][row["asset"]] = volatility(value,epsilon)
+        timestamp, horizon = row_key(row)[1:]
+        past[(horizon, timestamp)][row["asset"]] = volatility(value, epsilon)
     market_mean, regimes = {}, {}
-    for (fold,horizon), assets in train_assets.items():
-        for (h,timestamp), values in past.items():
-            if h == horizon:
-                available = [value for asset,value in values.items() if asset in assets]
-                if available:
-                    market_mean[(fold,horizon,timestamp)] = sum(available)/len(available)
-        if any((fold,horizon,t) not in market_mean for t in train_times[(fold,horizon)]):
+    for (fold, horizon), assets in train_assets.items():
+        for (h, timestamp), values in past.items():
+            if h != horizon:
+                continue
+            available = [value for asset, value in values.items() if asset in assets]
+            if available:
+                market_mean[(fold, horizon, timestamp)] = sum(available) / len(available)
+        means = [market_mean.get((fold, horizon, t)) for t in train_times[(fold, horizon)]]
+        if None in means:
             raise ValueError("市场状态缺少训练期历史波动率，请核对 P1 panel 与 splits")
-        values = [market_mean[(fold,horizon,t)] for t in train_times[(fold,horizon)]]
-        regimes[(fold,horizon)] = (quantile(values,1/3),quantile(values,2/3))
+        regimes[(fold, horizon)] = (quantile(means, 1/3), quantile(means, 2/3))
     return {"thresholds":thresholds,"pooled_thresholds":pooled,"regimes":regimes,"market_mean":market_mean}
 
 
@@ -701,8 +704,9 @@ def main():
         elif args.command=="evaluate":
             selected=lambda row: (args.horizon is None or int(row["horizon"])==args.horizon) and (args.fold is None or row["fold"]==args.fold)
             splits=read_csv(args.splits,predicate=selected)
-            needed={(row_key(row)[1],int(row["horizon"])) for row in splits}
-            features=read_csv(args.features,FEATURE_INPUT_COLUMNS,predicate=lambda row:(row_key(row)[1],int(row["horizon"])) in needed)
+            needed = {row_key(row)[1:] for row in splits}
+            features = read_csv(args.features, FEATURE_INPUT_COLUMNS,
+                                predicate=lambda row: row_key(row)[1:] in needed)
             predictions=[row for path in args.predictions for row in read_csv(path,predicate=selected)]
             output=args.output or ROOT/"results/p5_evaluation"
             result=evaluate(predictions,features,splits,output,args.include_test,args.plots,args.probability_threshold,args.bins,args.epsilon,args.variance_floor,panel=args.panel)

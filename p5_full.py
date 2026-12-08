@@ -91,15 +91,20 @@ def split_batch(rows, window, horizon, held=None, train_stride=1):
     return split.assign(fold=fold), coverage
 
 
+def _study_cutoff(final):
+    return pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
+
+
 def prepare_panel(archive, destination, policy, *, final=False):
     """Apply the study cutoff before P1 constructs any forward labels."""
-    cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
+    cutoff = _study_cutoff(final)
+    max_missing = 0 if policy == 'strict' else None
     with zipfile.ZipFile(archive) as zf:
         assets = sorted(name[:-4] for name in zf.namelist() if name.endswith('.csv'))
         for i, asset in enumerate(assets):
             bars, _ = p1_data.clean_asset(zf, asset)
             bars = bars.loc[(bars.index < cutoff) & (bars.index.dayofweek < 5)]
-            rows, _ = p1_data.to_panel_rows(bars, max_missing=0 if policy == 'strict' else None)
+            rows, _ = p1_data.to_panel_rows(bars, max_missing=max_missing)
             rows.to_csv(destination, mode='a' if i else 'w', header=(i == 0),
                         index=False, float_format='%.12g')
             print(f'Prepared {asset}: {len(rows):,} panel rows', flush=True)
@@ -107,7 +112,7 @@ def prepare_panel(archive, destination, policy, *, final=False):
 
 def check_policy(panel, features, policy, horizons, *, final=False):
     """Check external P1 labels and the matching model-ready P2 rows."""
-    cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
+    cutoff = _study_cutoff(final)
 
     def read(path, extra=()):
         rows = pd.read_csv(path, usecols=[*KEY, *p2_features.LABELS, *extra])
@@ -130,23 +135,28 @@ def check_policy(panel, features, policy, horizons, *, final=False):
             valid &= bars.trade_close.notna().rolling(h + 1).sum().shift(-h).eq(h + 1)
         else:
             valid &= sessions.trade_close.ffill().notna()
-        if (not bars.target_end.equals(end.where(valid))
-                or not bars.rv.notna().equals(valid) or not bars.y_log.notna().equals(valid)):
+        labels_match = (bars.target_end.equals(end.where(valid))
+                        and bars.rv.notna().equals(valid)
+                        and bars.y_log.notna().equals(valid))
+        if not labels_match:
             raise ValueError(f'P1 panel does not match --policy {policy} at H={h}. Rebuild P1 and P2.')
 
-    if features is not None:
-        expected = rows.dropna(subset=p2_features.LABELS).set_index(KEY)
-        actual = read(features).set_index(KEY)
-        try:
-            pd.testing.assert_frame_equal(expected[p2_features.LABELS], actual[p2_features.LABELS],
-                                          check_dtype=False, check_exact=False, rtol=1e-8, atol=1e-10)
-        except AssertionError:
-            raise ValueError('P2 features do not match the selected P1 panel. Rebuild P2.') from None
+    if features is None:
+        return
+
+    labels = p2_features.LABELS
+    expected = rows.dropna(subset=labels).set_index(KEY)[labels]
+    actual = read(features).set_index(KEY)[labels]
+    try:
+        pd.testing.assert_frame_equal(expected, actual, check_dtype=False, check_exact=False,
+                                      rtol=1e-8, atol=1e-10)
+    except AssertionError:
+        raise ValueError('P2 features do not match the selected P1 panel. Rebuild P2.') from None
 
 
 def horizon_files(source, directory, horizons, columns=None, *, final=False):
     paths = {h: directory / f'features_h{h}.csv' for h in horizons}
-    cutoff = pd.Timestamp(FINAL[1] if final else FINAL[0], tz='America/New_York')
+    cutoff = _study_cutoff(final)
     for chunk in pd.read_csv(source, chunksize=25000, usecols=columns):
         chunk = chunk.loc[pd.to_datetime(chunk.timestamp, utc=True) < cutoff]
         for h, path in paths.items():
@@ -284,29 +294,26 @@ def run(args):
     output.mkdir(parents=True, exist_ok=True)
     manifest_path = output / ('frozen.json' if final else 'inputs.json')
     previous = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    panel = output / 'panel.csv'
-    features = output / 'features.csv'
+    if args.features and not args.panel:
+        raise ValueError('Pass --panel with an existing --features file')
+    panel = args.panel.resolve() if args.panel else output / 'panel.csv'
+    features = args.features.resolve() if args.features else output / 'features.csv'
     # Reuse a previous preparation only after verifying its file hashes below.
     raw = ROOT / 'data/intraday.zip'
-    external = bool(args.features or args.panel)
+    external = bool(args.panel)
     if previous and not external:
         panel, features = Path(previous['panel']), Path(previous['features'])
         external = previous.get('external', False)
         if external and not set(args.horizons).issubset(previous['horizons']):
             check_policy(panel, features, args.policy, args.horizons, final=final)
     else:
-        if args.features and not args.panel:
-            raise ValueError('Pass --panel with an existing --features file')
-        if not args.features and (features.exists() or (panel.exists() and not args.panel)):
+        if (not args.features and features.exists()) or (not args.panel and panel.exists()):
             raise ValueError('Prepared files already exist; pass them explicitly or change --output')
         if args.panel:
-            panel = args.panel.resolve()
             check_policy(panel, args.features, args.policy, args.horizons, final=final)
         else:
             prepare_panel(raw, panel, args.policy, final=final)
-        if args.features:
-            features = args.features.resolve()
-        else:
+        if not args.features:
             p2_features.run(panel, features, model_ready=True)
     manifest = {'policy': args.policy, 'max_missing': POLICIES[args.policy],
                 'panel': str(panel), 'panel_sha256': digest(panel),
