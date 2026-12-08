@@ -21,37 +21,18 @@ Place the original 17-asset archive at `data/intraday.zip`. Raw data, generated 
 ```bash
 python main.py data
 python main.py features --model-ready
-python p5_local.py all
 ```
 
-Reuse existing outputs only if they match the intended inputs and label policy. P1 currently defaults to allowing missing minutes in label windows. To reproduce data prepared with the earlier strict policy, pass `--max-missing 0` to P1. Rebuild P2 features and P5 splits together if the policy changes.
+Reuse existing outputs only if they match the intended inputs and label policy. P1 currently defaults to allowing missing minutes in label windows. To reproduce data prepared with the earlier strict policy, pass `--max-missing 0` to P1. Rebuild matching P2 features and P5 outputs if the policy changes.
 
 | Output | Purpose |
 | --- | --- |
 | `data/panel.csv` | P1 minute panel; rows with invalid forward labels remain so P2 can compute historical features before filtering. |
 | `data/features.csv` | P2 model input: 72 features with the default windows, restricted to rows with valid labels and a historical baseline. |
-| `data/p5/features_h{5,15,30}.csv` | Separate P5 input files containing keys, labels, and baseline values for each horizon. Models still use the full feature file. |
-| `results/splits.csv` | Development splits combined across all three horizons. |
-| `results/p5_local/h{5,15,30}/` | Per-horizon splits, sample counts, training thresholds, market-regime cutoffs, and split specifications. |
-| `results/p5_smoke/` | Evaluation and plots for a real-data TSLA H=5 historical-baseline check. |
 
 Model features may still contain missing values. Fit imputers and other preprocessing steps on each training fold only.
 
-## Development splits
-
-`p5_local.py` uses May 1 through June 1, 2021, in New York time, with an exclusive end date. Earlier observations form the training set. All assets share the same boundaries and a 30-minute gap. This is a development configuration, not the final study design; it does not configure or evaluate a final test set.
-
-Run individual steps with:
-
-```bash
-python p5_local.py prepare
-python p5_local.py splits
-python p5_local.py smoke
-```
-
-Use `--start` and `--end` with timezone-aware timestamps to change the window for `splits`, `smoke`, or `all`. Rerunning `splits` overwrites the development split files.
-
-For multiple expanding windows, inner folds, or leave-one-asset-out (LOAO) splits, use `python main.py p5 splits --help`. Review per-asset/per-horizon sample counts before freezing dates: COIN starts on April 14, 2021, and TGP/USX have limited continuous trading. P1 assumes a fixed regular session; verify exchange holidays and early closes when extending the dataset.
+The workflows below create their own matching split files. Standalone P3/P4 commands require explicit `--features` and `--splits` paths unless `results/splits.csv` was prepared separately.
 
 ## Check the setup
 
@@ -77,20 +58,6 @@ python -m unittest discover -s tests -v
 ```
 
 The synthetic demo writes to `results/p5_demo/`; the placeholder workflow writes to `results/p5_integration/`. Neither provides model-performance evidence. P3/P4's default entry points now train regressors; use `p5_real.py` for the reproducible development experiment above.
-
-## Evaluate a full-data handoff in smaller batches
-
-After receiving predictions trained against the matching feature and split files, evaluate one horizon and fold at a time to reduce memory use:
-
-```bash
-MPLCONFIGDIR=results/.matplotlib MPLBACKEND=Agg python main.py p5 evaluate \
-  --features data/p5/features_h5.csv \
-  --splits results/p5_local/h5/splits.csv \
-  --predictions results/predictions_linear.csv results/predictions_tree.csv \
-  --horizon 5 --fold fold_1 --plots --output results/p5_evaluation/h5
-```
-
-See [P5_HANDOFF.md](P5_HANDOFF.md) for classification probabilities, LOAO requirements, and final-test handling.
 
 ## Full 17-asset development study
 
