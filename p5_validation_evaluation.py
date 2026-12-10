@@ -27,21 +27,21 @@ PRED_COLUMNS = ["model", "fold", "split", *KEY, "target_end", "y_log", "y_pred_l
 def parse_time(value):
     timestamp = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
-        raise ValueError("timestamp 必须带时区，例如 2021-03-01T15:00:00+00:00")
+        raise ValueError("timestamp must include a time zone, e.g. 2021-03-01T15:00:00+00:00")
     return timestamp.astimezone(timezone.utc)
 
 
 def number(value):
     value = float(value)
     if not math.isfinite(value):
-        raise ValueError("数值不能是 NaN 或 infinity")
+        raise ValueError("Numeric values must be finite. NaN and infinity are invalid.")
     return value
 
 
 def positive(value, name):
     value = number(value)
     if value <= 0:
-        raise ValueError(f"{name} 必须为正")
+        raise ValueError(f"{name} must be positive")
     return value
 
 
@@ -54,7 +54,7 @@ def read_csv(path, columns=None, predicate=None):
         rows = [{key:value for key,value in row.items() if columns is None or key in columns}
                 for row in csv.DictReader(handle) if predicate is None or predicate(row)]
     if not rows:
-        raise ValueError(f"文件为空：{path}")
+        raise ValueError(f"No data rows found in {path}")
     return rows
 
 
@@ -82,42 +82,42 @@ def volatility(log_value, epsilon=EPSILON):
     try:
         result = max(math.exp(number(log_value)) - epsilon, 0.0)
     except OverflowError as error:
-        raise ValueError("log RV 过大，反变换溢出") from error
+        raise ValueError("log RV is too large to convert back to RV without overflow") from error
     if not math.isfinite(result * result):
-        raise ValueError("预测方差溢出")
+        raise ValueError("Predicted variance overflowed")
     return result
 
 
 def check_features(rows, epsilon=EPSILON):
     if not rows:
-        raise ValueError("需要非空 features/panel 数据")
+        raise ValueError("Provide at least one row of feature or panel data")
     checked, seen = [], set()
     for original in rows:
         row = {key:value for key,value in original.items() if key in FEATURE_INPUT_COLUMNS}
         asset, timestamp, horizon = row_key(row)
         if not asset or horizon not in (5, 15, 30):
-            raise ValueError("asset 不能为空，horizon 只能为 5/15/30")
+            raise ValueError("asset must be nonempty and horizon must be 5, 15, or 30 minutes")
         if (asset, timestamp, horizon) in seen:
-            raise ValueError(f"重复观测键：{(asset, timestamp, horizon)}")
+            raise ValueError(f"Duplicate observation key {(asset, timestamp, horizon)}")
         seen.add((asset, timestamp, horizon))
         start, end = parse_time(timestamp), parse_time(row["target_end"])
         if start.second or start.microsecond or end.second or end.microsecond:
-            raise ValueError("清洗后的时间必须落在整分钟")
+            raise ValueError("Cleaned timestamps must fall on exact minute boundaries")
         if end - start != timedelta(minutes=horizon):
-            raise ValueError("target_end 必须恰好为 timestamp + H 分钟")
+            raise ValueError("target_end must be exactly H minutes after timestamp")
         local, local_end = start.astimezone(NY), end.astimezone(NY)
         if (local.date() != local_end.date() or local.weekday() >= 5
                 or not (570 <= local.hour * 60 + local.minute < 960)
                 or local_end.hour * 60 + local_end.minute > 960):
-            raise ValueError("标签跨交易日或普通常规交易时段")
+            raise ValueError("The label window must stay within regular trading hours on a single trading day")
         if row.get("session_close") and end > parse_time(row["session_close"]):
-            raise ValueError("标签跨 session_close（含提前收盘）")
+            raise ValueError("The label window extends past session_close, which accounts for early closes")
         row.update(asset=asset, timestamp=timestamp, horizon=horizon, target_end=end.isoformat())
         row["y_log"] = number(row["y_log"])
         if row.get("rv") not in (None, ""):
             rv = number(row["rv"])
             if rv < 0 or not math.isclose(math.log(rv + epsilon), row["y_log"], abs_tol=1e-7):
-                raise ValueError("rv 与 y_log=log(rv+epsilon) 不一致")
+                raise ValueError("rv and y_log must satisfy y_log = log(rv + epsilon)")
         checked.append(row)
     return checked
 
@@ -127,12 +127,12 @@ def make_time_split(rows, validation_start, validation_end, gap_minutes=30,
                     fold="fold_1", train_start=None, evaluation_split="validation"):
     start, end = parse_time(validation_start), parse_time(validation_end)
     if not rows or start >= end or evaluation_split not in ("validation", "test"):
-        raise ValueError("数据、时间窗口或 split 名称无效")
+        raise ValueError("Invalid input data, time window, or split name")
     if gap_minutes < max(int(row["horizon"]) for row in rows):
-        raise ValueError("gap 必须至少为输入数据最大的 H，单位是分钟而不是行数")
+        raise ValueError("Measure the gap in minutes. It must cover at least the longest forecast horizon in the input data.")
     first = parse_time(train_start) if train_start else None
     if first and first >= start:
-        raise ValueError("训练开始必须早于验证/测试开始")
+        raise ValueError("Training must start before validation or testing begins")
     output = []
     for row in rows:
         timestamp, target_end = parse_time(row["timestamp"]), parse_time(row["target_end"])
@@ -148,7 +148,7 @@ def make_time_split(rows, validation_start, validation_end, gap_minutes=30,
     for horizon in {int(row["horizon"]) for row in rows}:
         groups = {r["split"] for r in output if r["horizon"] == horizon}
         if groups != {"train", evaluation_split}:
-            raise ValueError(f"{fold} H={horizon} 的训练或评估样本为空，请检查数据覆盖")
+            raise ValueError(f"{fold} H={horizon} has no training or evaluation rows. Check data coverage.")
     return output
 
 
@@ -156,17 +156,17 @@ def make_expanding_splits(rows, windows, gap_minutes=30, final_test=None, train_
     rows = check_features(rows)
     windows = [(parse_time(a), parse_time(b)) for a, b in windows]
     if not windows:
-        raise ValueError("至少提供一个验证窗口")
+        raise ValueError("Provide at least one validation window")
     for i, (start, end) in enumerate(windows):
         if start >= end or (i and start < windows[i-1][1]):
-            raise ValueError("验证窗口必须按时间升序、互不重叠")
+            raise ValueError("Validation windows must be in chronological order and must not overlap")
     output = []
     for i, (start, end) in enumerate(windows, 1):
         output.extend(make_time_split(rows, start, end, gap_minutes, f"fold_{i}", train_start))
     if final_test:
         start, end = map(parse_time, final_test)
         if start < windows[-1][1]:
-            raise ValueError("最终测试不能与验证期重叠或早于验证期结束")
+            raise ValueError("The final test must start at or after the end of the last validation window")
         output.extend(make_time_split(rows, start, end, gap_minutes, "final_test", train_start, "test"))
     return output
 
@@ -174,14 +174,14 @@ def make_expanding_splits(rows, windows, gap_minutes=30, final_test=None, train_
 def make_inner_splits(features, outer_splits, n_splits=3, gap_minutes=30):
     """Use only each outer fold's TRAIN rows; reserve the last n available days in turn."""
     if n_splits < 1:
-        raise ValueError("inner folds 至少为 1")
+        raise ValueError("Specify at least one inner fold")
     lookup = {row_key(r): r for r in features}
     output = []
     for fold in sorted({r["fold"] for r in outer_splits}):
         train = [lookup[row_key(r)] for r in outer_splits if r["fold"] == fold and r["split"] == "train"]
         days = sorted({parse_time(r["timestamp"]).astimezone(NY).date() for r in train})
         if len(days) <= n_splits:
-            raise ValueError(f"{fold} 的训练交易日不足以建立 {n_splits} 个内层 folds")
+            raise ValueError(f"{fold} has too few trading days in the training period for {n_splits} inner folds")
         for i, day in enumerate(days[-n_splits:], 1):
             start = datetime.combine(day, datetime.min.time(), NY)
             output.extend(make_time_split(train, start, start + timedelta(days=1), gap_minutes, f"{fold}__inner_{i}"))
@@ -197,7 +197,7 @@ def make_loao_splits(outer_splits):
             selected = [r for r in base if (r["split"] == "train" and r["asset"] != asset)
                         or (r["split"] != "train" and r["asset"] == asset)]
             if not any(r["split"] == "train" for r in selected):
-                raise ValueError("留一资产实验至少需要两个资产")
+                raise ValueError("Leave-one-asset-out validation requires at least two assets")
             output.extend({**r, "fold": f"{fold}__loao_{asset}"} for r in selected)
     return output
 
@@ -210,25 +210,25 @@ def validate_splits(features, splits):
         row = {**original, **dict(zip(KEY, row_key(original)))}
         identity = (row["fold"], row_key(row))
         if not str(row.get("fold", "")).strip() or identity in seen or row["split"] not in ("train", "validation", "test"):
-            raise ValueError("split 键重复或 split 名称无效")
+            raise ValueError("Duplicate split key, missing fold name, or invalid split name")
         if row_key(row) not in lookup:
-            raise ValueError("splits 中存在 features 未提供的键")
+            raise ValueError("A split key is missing from the feature data")
         seen.add(identity)
         groups[(row["fold"], int(row["horizon"]))].append(row)
     if not groups:
-        raise ValueError("splits 为空")
+        raise ValueError("No split rows were provided")
     for (fold, horizon), group in groups.items():
         train = [lookup[row_key(r)] for r in group if r["split"] == "train"]
         evaluation = [lookup[row_key(r)] for r in group if r["split"] != "train"]
         if not train or not evaluation:
-            raise ValueError(f"{fold}: 缺少训练或评估样本")
+            raise ValueError(f"{fold} is missing training or evaluation rows")
         start = min(parse_time(r["timestamp"]) for r in evaluation)
         if any(parse_time(r["target_end"]) >= start or parse_time(r["timestamp"]) > start-timedelta(minutes=horizon) for r in train):
-            raise ValueError(f"{fold}: 训练标签跨入评估期或 gap < H")
+            raise ValueError(f"{fold} has training labels that overlap the evaluation period or a gap shorter than H")
         if "__loao_" in fold:
             held = {r["asset"] for r in evaluation}
             if len(held) != 1 or held & {r["asset"] for r in train}:
-                raise ValueError("留出资产出现在训练集")
+                raise ValueError("Each leave-one-asset-out fold must evaluate exactly one asset excluded from training")
     return lookup
 
 
@@ -257,7 +257,7 @@ def spearman(actual, predicted):
 def regression_metrics(rows, epsilon=EPSILON, variance_floor=VARIANCE_FLOOR):
     positive(epsilon, "epsilon"); positive(variance_floor, "variance_floor")
     if not rows:
-        raise ValueError("指标输入为空")
+        raise ValueError("At least one observation is required to compute regression metrics")
     actual = [number(r["y_log"]) for r in rows]
     predicted = [number(r["y_pred_log"]) for r in rows]
     baseline = [number(r["baseline_pred_log"]) for r in rows]
@@ -273,7 +273,7 @@ def regression_metrics(rows, epsilon=EPSILON, variance_floor=VARIANCE_FLOOR):
         # log(a)-log(b) is safe even when a/b underflows toward zero.
         loss = ratio - (math.log(actual_v)-math.log(predicted_v)) - 1
         if not math.isfinite(loss):
-            raise ValueError("QLIKE 溢出，请检查预测尺度")
+            raise ValueError("QLIKE overflowed. Check the scale of the predictions.")
         losses.append(max(loss, 0.0))
     return {"n": len(rows), "mae_log": sum(abs(a-p) for a,p in zip(actual,predicted))/len(rows),
             "mae_rv": sum(abs(a-p) for a,p in zip(actual_rv,predicted_rv))/len(rows),
@@ -300,14 +300,14 @@ def precision_recall_curve(labels, probabilities):
 
 def classification_metrics(rows, probability_threshold=0.5, bins=10):
     if not rows or not 0 <= probability_threshold <= 1 or bins < 1:
-        raise ValueError("分类输入/阈值/分箱无效")
+        raise ValueError("Provide classification rows, a probability threshold in [0, 1], and at least one bin")
     raw_labels = [number(r["y_high"]) for r in rows]
     if any(y not in (0,1) for y in raw_labels):
-        raise ValueError("分类标签须精确为 0 或 1")
+        raise ValueError("Classification labels must be exactly 0 or 1")
     labels = [int(y) for y in raw_labels]
     probabilities = [number(r["p_high"]) for r in rows]
     if any(not 0 <= p <= 1 for p in probabilities):
-        raise ValueError("分类标签须为 0/1，p_high 须为 [0,1] 的概率")
+        raise ValueError("Classification labels must be 0 or 1 and p_high must be a probability in [0, 1]")
     points = precision_recall_curve(labels, probabilities)
     ap = sum((b["recall"]-a["recall"])*b["precision"] for a,b in zip(points,points[1:])) if sum(labels) else None
     predicted = [int(p >= probability_threshold) for p in probabilities]
@@ -331,7 +331,7 @@ def classification_metrics(rows, probability_threshold=0.5, bins=10):
 # 4. All high-volatility thresholds and market-regime cutoffs fit TRAIN rows only.
 def quantile(values, q):
     if not values or not 0 <= q <= 1:
-        raise ValueError("分位数需要非空样本和有效 q")
+        raise ValueError("Computing a quantile requires a nonempty sample and a valid q")
     values = sorted(values)
     position = (len(values)-1)*q
     low, high = math.floor(position), math.ceil(position)
@@ -372,7 +372,7 @@ def training_context(features, splits, epsilon=EPSILON, panel=None):
         else:
             value = row.get("baseline_pred_log")
         if value in (None, ""):
-            raise ValueError("市场状态需要过去 RV（x_past_log_rv 或 baseline_pred_log）")
+            raise ValueError("Market regimes require historical RV from x_past_log_rv or baseline_pred_log")
         timestamp, horizon = row_key(row)[1:]
         past[(horizon, timestamp)][row["asset"]] = volatility(value, epsilon)
     market_mean, regimes = {}, {}
@@ -385,7 +385,7 @@ def training_context(features, splits, epsilon=EPSILON, panel=None):
                 market_mean[(fold, horizon, timestamp)] = sum(available) / len(available)
         means = [market_mean.get((fold, horizon, t)) for t in train_times[(fold, horizon)]]
         if None in means:
-            raise ValueError("市场状态缺少训练期历史波动率，请核对 P1 panel 与 splits")
+            raise ValueError("Historical volatility is missing for training timestamps. Check the P1 panel and splits.")
         regimes[(fold, horizon)] = (quantile(means, 1/3), quantile(means, 2/3))
     return {"thresholds":thresholds,"pooled_thresholds":pooled,"regimes":regimes,"market_mean":market_mean}
 
@@ -414,9 +414,9 @@ def attach_context(rows, context, epsilon=EPSILON):
                   "time_bucket":time_bucket(row["timestamp"]),
                   "market_regime":"unavailable" if market is None else "low" if market<=low else "mid" if market<=high else "high"}
         if row.get("y_high") not in (None,"") and number(row["y_high"]) != enriched["y_high"]:
-            raise ValueError("模型提供的 y_high 与训练期阈值定义不一致")
+            raise ValueError("The supplied y_high does not match the label defined by the training threshold")
         if row.get("high_vol_threshold") not in (None,"") and not math.isclose(number(row["high_vol_threshold"]),threshold,rel_tol=1e-7,abs_tol=1e-12):
-            raise ValueError("模型的高波动阈值与 P5 的训练阈值不一致")
+            raise ValueError("The supplied high-volatility threshold differs from the P5 training threshold")
         output.append(enriched)
     return output
 
@@ -431,42 +431,42 @@ def align_predictions(predictions, features, splits, include_test=False):
         eligible_counts[(split_row["fold"],split_row["split"],int(split_row["horizon"]))]+=1
     for original in predictions:
         if not all(original.get(column) not in (None,"") for column in PRED_COLUMNS):
-            raise ValueError("预测表缺少必需列或值，参照 examples/predictions.csv")
+            raise ValueError("Required prediction columns or values are missing. See examples/predictions.csv.")
         row={**original,**dict(zip(KEY,row_key(original)))}
         if row["split"] not in ("validation","test") or (row["split"]=="test" and not include_test):
-            raise ValueError("仅评估 validation；最终测试须在方法冻结后显式加 --include-test")
+            raise ValueError("Only validation predictions are accepted by default. Pass --include-test for the final test after freezing the methodology.")
         key=row_key(row)
         identity=(row["model"],row["fold"],row["split"],key)
         if identity in seen:
-            raise ValueError(f"重复预测：{identity}")
+            raise ValueError(f"Duplicate prediction for {identity}")
         seen.add(identity)
         if split_lookup.get((row["fold"],key))!=row["split"]:
-            raise ValueError("预测键/组别不属于 P5 splits，或错误混入训练数据")
+            raise ValueError("The prediction key or split does not match the P5 splits, or the predictions include training rows")
         truth=lookup[key]
         if parse_time(row["target_end"])!=parse_time(truth["target_end"]):
-            raise ValueError("预测表 target_end 与 features 不一致")
+            raise ValueError("target_end differs between the prediction and feature files")
         row["target_end"]=truth["target_end"]
         for column in ["y_log","baseline_pred_log"]:
             row[column]=number(row[column])
             if not math.isclose(row[column],number(truth[column]),rel_tol=1e-9,abs_tol=1e-9):
-                raise ValueError(f"预测表 {column} 与共同真值/基线不一致")
+                raise ValueError(f"The prediction file has a {column} value that differs from the shared target or baseline")
         row["y_pred_log"]=number(row["y_pred_log"])
         groups[(row["fold"],row["split"],row["horizon"])][row["model"]][key]=row
     if not groups:
-        raise ValueError("没有可评估的预测")
+        raise ValueError("No predictions are available for evaluation")
     # If every model skips the same fold or horizon, comparing model names alone misses it.
     requested = {split for _, split, _ in groups}
     missing = [key for key in eligible_counts if key[1] in requested and key not in groups]
     if missing:
-        raise ValueError(f"整组预测缺失（fold, split, H）：{missing}。单独评估可用 --fold 或 --horizon。")
+        raise ValueError(f"Predictions are missing for these (fold, split, H) groups: {missing}. Use --fold or --horizon to evaluate a subset.")
     models={r["model"] for r in predictions}
     aligned,audit=[],[]
     for (fold,split,horizon),by_model in groups.items():
         if set(by_model)!=models:
-            raise ValueError(f"{fold}/H={horizon} 缺少某模型，不能公平比较")
+            raise ValueError(f"{fold}/H={horizon} is missing a model. A fair comparison requires all models.")
         common=set.intersection(*(set(rows) for rows in by_model.values()))
         if not common:
-            raise ValueError("各模型没有共同评估样本")
+            raise ValueError("The models have no evaluation observations in common")
         for model,rows in sorted(by_model.items()):
             aligned.extend(rows[key] for key in sorted(common))
             audit.append({"fold":fold,"split":split,"horizon":horizon,"model":model,
@@ -487,7 +487,7 @@ def grouped_results(rows, probability_threshold=.5, bins=10, epsilon=EPSILON, va
         regression.append({**metadata,**regression_metrics(samples,epsilon,variance_floor)})
         available=[r for r in samples if r.get("p_high") not in (None,"")]
         if available and len(available)!=len(samples):
-            raise ValueError("同一模型/组的分类概率只提供部分样本，请补齐或整组省略")
+            raise ValueError("Supply p_high for every row in a model group or omit it for the entire group")
         if available:
             metrics,binned,points=classification_metrics(available,probability_threshold,bins)
             classification.append({**metadata,**metrics})
@@ -504,7 +504,7 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
     except ImportError as error:
-        raise ValueError("绘图需要 matplotlib：python -m pip install matplotlib") from error
+        raise ValueError("Plotting requires matplotlib. Install it with python -m pip install matplotlib") from error
     output=Path(output);output.mkdir(parents=True,exist_ok=True)
     splits=sorted({row["split"] for row in rows})
     if len(splits)>1:
@@ -586,7 +586,7 @@ def evaluate(predictions, features, splits, output, include_test=False, plots=Fa
              panel=None):
     positive(epsilon,"epsilon");positive(variance_floor,"variance_floor")
     if not 0 <= probability_threshold <= 1 or bins < 1:
-        raise ValueError("概率阈值必须在 [0,1]，校准分箱数必须为正")
+        raise ValueError("The probability threshold must be in [0, 1] and the number of calibration bins must be positive")
     features=check_features(features,epsilon)
     aligned,audit=align_predictions(predictions,features,splits,include_test)
     context=training_context(features,splits,epsilon,panel=panel)
@@ -636,49 +636,49 @@ def demo(plots=False, output=None):
     write_csv(output/"splits.csv",splits,SPLIT_COLUMNS)
     write_csv(output/"inner_splits.csv",make_inner_splits(features,splits,n_splits=1),SPLIT_COLUMNS)
     write_csv(output/"loao_splits.csv",make_loao_splits(splits),SPLIT_COLUMNS)
-    print(f"P5 演示完成：{len(result['regression'])} 行回归指标，{len(result['classification'])} 行分类指标。")
-    print(f"输出：{output.resolve()}；全部是合成数据，不是正式研究结果。")
+    print(f"P5 demo complete. Wrote {len(result['regression'])} rows of regression metrics and {len(result['classification'])} rows of classification metrics.")
+    print(f"Results saved to {output.resolve()}. All data are synthetic and for demonstration only.")
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo",action="store_true",help="用已有合成样本独立运行完整 P5")
-    parser.add_argument("--plots",action="store_true",help="同时生成 PNG 图（需 matplotlib）")
-    parser.add_argument("--output",type=Path,help="输出文件夹")
+    parser.add_argument("--demo",action="store_true",help="Run the standalone P5 demo with the bundled synthetic examples")
+    parser.add_argument("--plots",action="store_true",help="Also generate PNG plots (requires matplotlib)")
+    parser.add_argument("--output",type=Path,help="Output directory")
     commands=parser.add_subparsers(dest="command")
-    split_parser=commands.add_parser("splits",help="生成统一时间划分，日期由团队确认后提供")
+    split_parser=commands.add_parser("splits",help="Create shared time splits using the dates agreed on by the team")
     split_parser.add_argument("--features",type=Path,default=ROOT/"data/features.csv")
     split_parser.add_argument("--window",nargs=2,action="append",required=True,metavar=("START","END"))
     split_parser.add_argument("--final-test",nargs=2,metavar=("START","END"))
     split_parser.add_argument("--train-start")
     split_parser.add_argument("--gap",type=int,default=30)
-    split_parser.add_argument("--inner",type=int,default=0,help="每个外层训练期内生成几个日级内层 folds")
+    split_parser.add_argument("--inner",type=int,default=0,help="Number of daily inner folds to create within each outer training period")
     split_parser.add_argument("--loao",action="store_true")
-    evaluation=commands.add_parser("evaluate",help="检查模型预测并输出统一指标")
+    evaluation=commands.add_parser("evaluate",help="Validate model predictions and report consistent metrics across models")
     evaluation.add_argument("--predictions",type=Path,nargs="+",required=True)
     evaluation.add_argument("--features",type=Path,default=ROOT/"data/features.csv")
     evaluation.add_argument("--splits",type=Path,default=ROOT/"results/splits.csv")
-    evaluation.add_argument("--include-test",action="store_true",help="方法冻结后才可启用最终测试")
+    evaluation.add_argument("--include-test",action="store_true",help="Include the final test only after freezing the methodology")
     evaluation.add_argument("--probability-threshold",type=float,default=.5)
     evaluation.add_argument("--bins",type=int,default=10)
     evaluation.add_argument("--epsilon",type=float,default=EPSILON)
     evaluation.add_argument("--variance-floor",type=float,default=VARIANCE_FLOOR)
-    evaluation.add_argument("--horizon",type=int,choices=[5,15,30],help="大数据时按单个 H 评估")
-    evaluation.add_argument("--fold",help="大数据时按单个 fold 评估")
+    evaluation.add_argument("--horizon",type=int,choices=[5,15,30],help="Evaluate a single forecast horizon for large datasets")
+    evaluation.add_argument("--fold",help="Evaluate a single fold for large datasets")
     for subparser in (split_parser,evaluation):
         subparser.add_argument("--output",type=Path,default=argparse.SUPPRESS)
-        subparser.add_argument("--panel",type=Path,help="用于市场波动分组的完整 P1 面板，保留无未来标签的分钟")
+        subparser.add_argument("--panel",type=Path,help="Full P1 panel for market volatility regimes, including minutes without forward labels")
     evaluation.add_argument("--plots",action="store_true",default=argparse.SUPPRESS)
     args=parser.parse_args()
     if args.command in ("splits", "evaluate") and args.panel is None:
         if args.features.resolve() == ROOT/"data/features.csv" and (ROOT/"data/panel.csv").is_file():
             args.panel = ROOT/"data/panel.csv"
         else:
-            print("未提供 --panel，市场波动分组仅使用特征表中的资产。正式评估请传入完整 P1 面板。")
+            print("No --panel supplied. Market regimes use only assets in the feature file. Provide the full P1 panel for formal evaluation.")
     try:
         if args.demo:
             if args.command:
-                parser.error("--demo 不与子命令一起使用")
+                parser.error("--demo cannot be combined with a subcommand")
             demo(args.plots,args.output)
         elif args.command=="splits":
             features=check_features(read_csv(args.features,FEATURE_INPUT_COLUMNS))
@@ -700,7 +700,7 @@ def main():
                 counts[(row["fold"],row["split"],row["asset"],row["horizon"])]+=1
             write_csv(output/"split_counts.csv",[{**dict(zip(["fold","split","asset","horizon"],key)),"n":n} for key,n in sorted(counts.items())])
             (output/"split_spec.json").write_text(json.dumps({"validation_windows":args.window,"final_test":args.final_test,"gap_minutes":args.gap,"train_start":args.train_start,"input_sha256":file_sha256(args.features)},indent=2)+"\n")
-            print(f"时间划分完成：{output.resolve()}；最终测试指标仍默认封存。")
+            print(f"Time splits saved to {output.resolve()}. Final test metrics remain locked by default.")
         elif args.command=="evaluate":
             selected=lambda row: (args.horizon is None or int(row["horizon"])==args.horizon) and (args.fold is None or row["fold"]==args.fold)
             splits=read_csv(args.splits,predicate=selected)
@@ -716,14 +716,14 @@ def main():
             if args.panel:
                 metadata["input_sha256"][str(args.panel)]=file_sha256(args.panel)
             (output/"metadata.json").write_text(json.dumps(metadata,ensure_ascii=False,indent=2)+"\n")
-            print(f"评估完成：{output.resolve()}；共同样本 {metadata['evaluated_n']} 条模型预测。")
+            print(f"Evaluation complete. Saved results to {output.resolve()} using {metadata['evaluated_n']} model predictions on common observations.")
             if metadata["classification_models_missing_probabilities"]:
-                print("以下模型缺少 p_high，相关组未计算分类指标：" + ", ".join(metadata["classification_models_missing_probabilities"]))
+                print("Skipped classification metrics for groups missing p_high in these models: " + ", ".join(metadata["classification_models_missing_probabilities"]))
         else:
             parser.print_help()
-            print("\n先运行：python p5_validation_evaluation.py --demo")
+            print("\nGet started with python p5_validation_evaluation.py --demo")
     except (ValueError,KeyError,FileNotFoundError) as error:
-        parser.exit(2,f"P5 检查失败：{error}\n")
+        parser.exit(2,f"P5 validation failed: {error}\n")
 
 
 if __name__=="__main__":

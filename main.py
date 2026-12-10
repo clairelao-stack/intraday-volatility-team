@@ -1,4 +1,4 @@
-"""Unified Entry Point：python main.py demo；or python main.py p5 --demo。"""
+"""Run python main.py demo or python main.py p5 --demo."""
 import argparse
 import subprocess
 import sys
@@ -12,7 +12,7 @@ STEPS = {"data": "p1_data.py", "features": "p2_features.py",
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(description=__doc__, epilog="Any arguments following the step name are forwarded to the corresponding file as-is. For example；python main.py p5 --help")
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Any arguments following the step name are forwarded to the corresponding file as-is. Try python main.py p5 --help.")
     parser.add_argument("step", choices=["demo", *STEPS], help="demo=Run the five independent simulations in sequence; all others are standalone steps.")
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()

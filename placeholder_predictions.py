@@ -21,7 +21,7 @@ MODELS = {
 def demo(family, root, columns=p5.PRED_COLUMNS):
     """Shared implementation of the original standard-library-only P3/P4 demos."""
     owner, model, offset, description = {
-        'linear': (3, 'DEMO_LINEAR', .02, '历史基线 / Ridge / Lasso'),
+        'linear': (3, 'DEMO_LINEAR', .02, 'historical baseline, Ridge, and Lasso'),
         'tree': (4, 'DEMO_TREE', -.02, 'XGBoost'),
     }[family]
     with (root / 'examples/features.csv').open(newline='') as handle:
@@ -49,8 +49,8 @@ def demo(family, root, columns=p5.PRED_COLUMNS):
         writer = csv.DictWriter(handle, fieldnames=columns)
         writer.writeheader()
         writer.writerows(predictions)
-    print(f'P{owner} 合成接口演示：{len(predictions)} 条手工模拟预测 → {output}')
-    print(f'没有训练 {description}；不要把这些预测当真实结果。')
+    print(f'P{owner} demo wrote {len(predictions)} simulated predictions to {output}')
+    print(f'This demo skips model training ({description}). Use these predictions only to check the interface.')
 
 
 def generate(family, features, splits):
