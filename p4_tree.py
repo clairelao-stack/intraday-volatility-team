@@ -1,4 +1,4 @@
-"""P4：XGBoost；--demo 是手工模拟预测，不会训练模型。"""
+"""P4: XGBoost; --demo uses manually simulated predictions and does not train any models."""
 import argparse
 import os
 from pathlib import Path
