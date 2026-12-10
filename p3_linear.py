@@ -1,4 +1,4 @@
-"""P3：历史基线 / Ridge / Lasso；--demo 是手工模拟预测，不会训练模型。"""
+"""P3: Historical baseline, Ridge, and Lasso models; --demo uses manually simulated predictions and does not train any models."""
 import argparse
 import os
 from pathlib import Path
