@@ -1,4 +1,4 @@
-"""统一入口：python main.py demo；或 python main.py p5 --demo。"""
+"""Unified Entry Point：python main.py demo；or python main.py p5 --demo。"""
 import argparse
 import subprocess
 import sys
@@ -12,8 +12,8 @@ STEPS = {"data": "p1_data.py", "features": "p2_features.py",
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(description=__doc__, epilog="步骤后面的参数会原样交给对应文件；如 python main.py p5 --help")
-    parser.add_argument("step", choices=["demo", *STEPS], help="demo=依次运行五个独立模拟演示；其他为单独步骤")
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Any arguments following the step name are forwarded to the corresponding file as-is. For example；python main.py p5 --help")
+    parser.add_argument("step", choices=["demo", *STEPS], help="demo=Run the five independent simulations in sequence; all others are standalone steps.")
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()
         return 0
@@ -21,8 +21,8 @@ def main(argv=None):
     arguments = argv[1:]
     if step == "demo":
         if any(argument != "--plots" for argument in arguments):
-            parser.error("demo 仅接受可选的 --plots 参数")
-        print("运行五个独立的合成接口演示；这不是已完成的真实研究流程。", flush=True)
+            parser.error("The demo only accepts the --plots parameter.")
+        print("Runs five independent synthetic API demonstrations. It does not represent a completed real-world research workflow.", flush=True)
         commands = [(name, ["--demo", *(arguments if name == "p5" else [])]) for name in STEPS]
     else:
         commands = [(step, arguments)]
