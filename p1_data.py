@@ -1,4 +1,4 @@
-"""P1：真实数据清洗与标签；--demo 只复制合成样本展示交接格式。"""
+"""P1: Real data cleaning and labeling; --demo only copies synthetic samples to demonstrate the handoff format."""
 
 import argparse
 import csv
