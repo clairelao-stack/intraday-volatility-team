@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 
 from p1_data import COMMON_TZ, HORIZONS, N_RTH_MIN, OPEN_MIN
 
-# The demo works without NumPy and pandas.
 try:
     import numpy as np
     import pandas as pd
