@@ -32,32 +32,15 @@ Reuse existing outputs only if they match the intended inputs and label policy. 
 
 Model features may still contain missing values. Fit imputers and other preprocessing steps on each training fold only.
 
-The workflows below create their own matching split files. Standalone P3/P4 commands require explicit `--features` and `--splits` paths unless `results/splits.csv` was prepared separately.
+The full-study runner creates its own matching split files. Standalone P3/P4 commands require explicit `--features` and `--splits` paths unless `results/splits.csv` was prepared separately.
 
 ## Check the setup
 
-To train P3/P4 and evaluate real regression and classification predictions on the same three-asset development fixture used for integration:
+Run the prediction-contract and metric tests from the activated environment.
 
 ```bash
-python p5_real.py all
-```
-
-This writes to `results/p5_real/` and runs expanding-window, inner-fold, and LOAO evaluations, plus a quote-feature ablation for the expanding windows. `prepare` and `run` can be invoked separately. LOAO features are rebuilt excluding the held-out asset from the peer pool. Volume time-of-day normalization is fitted within each training fold and frozen for evaluation. The final-test partition is excluded from all training jobs.
-
-The workflow adds probabilities from fitted L1/L2 logistic and XGBoost classifiers. To add classification to an existing regression run without retraining the regressors, use `python p5_real.py classify`. Combined results are saved under each scenario’s `evaluation_classified/`; regression-only results remain under `evaluation/`. This run covers TSLA, NVDA, and AMZN with H=5/15/30, not the full 17-asset final study. Existing `results/p5_integration/` files remain explicitly labeled placeholder fixtures.
-
-```bash
-# Small synthetic interface demos, including plots
-MPLCONFIGDIR=results/.matplotlib MPLBACKEND=Agg python main.py demo --plots
-
-# Real-data integration fixture with placeholder predictions
-python p5_workflow.py placeholder
-
-# Prediction-contract and metric tests
 python -m unittest discover -s tests -v
 ```
-
-The synthetic demo writes to `results/p5_demo/`; the placeholder workflow writes to `results/p5_integration/`. Neither provides model-performance evidence. P3/P4's default entry points now train regressors; use `p5_real.py` for the reproducible development experiment above.
 
 ## Full 17-asset development study
 

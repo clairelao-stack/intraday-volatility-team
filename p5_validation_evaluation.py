@@ -1,8 +1,4 @@
-"""P5: time validation and forecast evaluation. Start with: python p5_validation_evaluation.py --demo
-
-Core calculations use the standard library. --plots additionally needs matplotlib.
-Real dates must be supplied explicitly; synthetic examples are never research results.
-"""
+"""P5 time validation and forecast evaluation. Plotting requires matplotlib."""
 import argparse
 import csv
 import hashlib
@@ -431,7 +427,7 @@ def align_predictions(predictions, features, splits, include_test=False):
         eligible_counts[(split_row["fold"],split_row["split"],int(split_row["horizon"]))]+=1
     for original in predictions:
         if not all(original.get(column) not in (None,"") for column in PRED_COLUMNS):
-            raise ValueError("Required prediction columns or values are missing. See examples/predictions.csv.")
+            raise ValueError(f"Required prediction columns or values are missing. Expected {PRED_COLUMNS}")
         row={**original,**dict(zip(KEY,row_key(original)))}
         if row["split"] not in ("validation","test") or (row["split"]=="test" and not include_test):
             raise ValueError("Only validation predictions are accepted by default. Pass --include-test for the final test after freezing the methodology.")
@@ -534,7 +530,7 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         axes[1].set_title("QLIKE on variance (lower is better)")
     for ax in axes:
         ax.grid(axis="x", alpha=.2)
-    fig.suptitle("Placeholder predictions — integration only" if synthetic else "Out-of-sample comparison")
+    fig.suptitle("Synthetic predictions" if synthetic else "Out-of-sample comparison")
     fig.savefig(output/"model_comparison.png",dpi=160);plt.close(fig)
     model_count=len({row["model"] for row in rows})
     fig,axes=plt.subplots(1,3,figsize=(15,4+.22*math.ceil(model_count/2)),layout="constrained")
@@ -554,7 +550,7 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         ax.grid(alpha=.2)
     handles,labels=axes[0].get_legend_handles_labels()
     fig.legend(handles,labels,loc="outside lower center",ncol=2,fontsize=7)
-    fig.suptitle("Placeholder predictions — grouped errors" if synthetic else f"{splits[0]} — grouped errors")
+    fig.suptitle("Synthetic predictions — grouped errors" if synthetic else f"{splits[0]} — grouped errors")
     fig.savefig(output/"group_comparison.png",dpi=160);plt.close(fig)
     eligible={key:sample for key,sample in groups.items() if all(r.get("p_high") not in (None,"") for r in sample)}
     if eligible:
@@ -569,7 +565,7 @@ def make_plots(rows, output, probability_threshold=.5, bins=10, epsilon=EPSILON,
         axes[1].set(xlabel="Mean predicted probability",ylabel="Observed positive fraction",title="Calibration (diagnostic only)",xlim=(0,1),ylim=(0,1.02))
         handles,labels=axes[0].get_legend_handles_labels()
         fig.legend(handles,labels,loc="outside lower center",ncol=3,fontsize=7)
-        fig.suptitle("Placeholder predictions — classification" if synthetic else f"{splits[0]} — classification")
+        fig.suptitle("Synthetic predictions — classification" if synthetic else f"{splits[0]} — classification")
         fig.savefig(output/"classification.png",dpi=160);plt.close(fig)
 
 
@@ -620,29 +616,8 @@ def evaluate(predictions, features, splits, output, include_test=False, plots=Fa
     return {"aligned":rows,"audit":audit,"regression":regression,"classification":classification,"metadata":metadata}
 
 
-# 7. Small, independently runnable demo; models are hand-made synthetic placeholders.
-def demo(plots=False, output=None):
-    features=check_features(read_csv(ROOT/"examples/features.csv",FEATURE_INPUT_COLUMNS))
-    splits=make_time_split(features,"2021-03-03T00:00:00+00:00","2021-03-04T00:00:00+00:00",fold="demo_1")
-    predictions=read_csv(ROOT/"examples/predictions.csv")
-    context=training_context(features,splits)
-    for row in predictions:
-        threshold=context["thresholds"][(row["fold"],row["asset"],int(row["horizon"]))]
-        # Depends only on the past baseline and training threshold, never the future label.
-        score=2*(number(row["baseline_pred_log"])-math.log(threshold+EPSILON))
-        row["p_high"]=1/(1+math.exp(-score))
-    output=Path(output or ROOT/"results/p5_demo")
-    result=evaluate(predictions,features,splits,output,plots=plots)
-    write_csv(output/"splits.csv",splits,SPLIT_COLUMNS)
-    write_csv(output/"inner_splits.csv",make_inner_splits(features,splits,n_splits=1),SPLIT_COLUMNS)
-    write_csv(output/"loao_splits.csv",make_loao_splits(splits),SPLIT_COLUMNS)
-    print(f"P5 demo complete. Wrote {len(result['regression'])} rows of regression metrics and {len(result['classification'])} rows of classification metrics.")
-    print(f"Results saved to {output.resolve()}. All data are synthetic and for demonstration only.")
-
-
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo",action="store_true",help="Run the standalone P5 demo with the bundled synthetic examples")
     parser.add_argument("--plots",action="store_true",help="Also generate PNG plots (requires matplotlib)")
     parser.add_argument("--output",type=Path,help="Output directory")
     commands=parser.add_subparsers(dest="command")
@@ -676,11 +651,7 @@ def main():
         else:
             print("No --panel supplied. Market regimes use only assets in the feature file. Provide the full P1 panel for formal evaluation.")
     try:
-        if args.demo:
-            if args.command:
-                parser.error("--demo cannot be combined with a subcommand")
-            demo(args.plots,args.output)
-        elif args.command=="splits":
+        if args.command=="splits":
             features=check_features(read_csv(args.features,FEATURE_INPUT_COLUMNS))
             rows=make_expanding_splits(features,args.window,args.gap,args.final_test,args.train_start)
             output=args.output or ROOT/"results"
@@ -721,7 +692,6 @@ def main():
                 print("Skipped classification metrics for groups missing p_high in these models: " + ", ".join(metadata["classification_models_missing_probabilities"]))
         else:
             parser.print_help()
-            print("\nGet started with python p5_validation_evaluation.py --demo")
     except (ValueError,KeyError,FileNotFoundError) as error:
         parser.exit(2,f"P5 validation failed: {error}\n")
 

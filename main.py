@@ -1,4 +1,4 @@
-"""Run python main.py demo or python main.py p5 --demo."""
+"""Run a project step and forward its command-line arguments."""
 import argparse
 import subprocess
 import sys
@@ -13,25 +13,14 @@ STEPS = {"data": "p1_data.py", "features": "p2_features.py",
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__, epilog="Any arguments following the step name are forwarded to the corresponding file as-is. Try python main.py p5 --help.")
-    parser.add_argument("step", choices=["demo", *STEPS], help="demo=Run the five independent simulations in sequence; all others are standalone steps.")
+    parser.add_argument("step", choices=list(STEPS))
     if not argv or argv[0] in ("-h", "--help"):
         parser.print_help()
         return 0
     step = parser.parse_args(argv[:1]).step
-    arguments = argv[1:]
-    if step == "demo":
-        if any(argument != "--plots" for argument in arguments):
-            parser.error("The demo only accepts the --plots parameter.")
-        print("Runs five independent synthetic API demonstrations. It does not represent a completed real-world research workflow.", flush=True)
-        commands = [(name, ["--demo", *(arguments if name == "p5" else [])]) for name in STEPS]
-    else:
-        commands = [(step, arguments)]
-    for name, options in commands:
-        print(f"\n→ {name}: {STEPS[name]}", flush=True)
-        completed = subprocess.run([sys.executable, str(ROOT / STEPS[name]), *options], cwd=ROOT)
-        if completed.returncode:
-            return completed.returncode
-    return 0
+    print(f"\n→ {step}: {STEPS[step]}", flush=True)
+    completed = subprocess.run([sys.executable, str(ROOT / STEPS[step]), *argv[1:]], cwd=ROOT)
+    return completed.returncode
 
 
 if __name__ == "__main__":

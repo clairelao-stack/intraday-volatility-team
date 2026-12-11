@@ -1,10 +1,7 @@
 """Fit real classification companions and attach probabilities to P5 regression rows."""
-import argparse
-import hashlib
 from itertools import product
 import json
 import os
-from pathlib import Path
 import warnings
 
 for variable in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
@@ -20,7 +17,6 @@ import p3_linear as linear
 import p4_tree as tree
 import p5_validation_evaluation as p5
 
-ROOT = Path(__file__).resolve().parent
 CS = [0.01, 0.1, 1, 10]
 IDENTITY = ['model', 'fold', 'split', *linear.KEY]
 
@@ -237,43 +233,3 @@ def train_file(root, scenario, splits, family, no_quotes=False, *, final_test=Fa
     """Fit one classifier family for callers that only have one regression file."""
     return train_files(root, scenario, splits, (family,), no_quotes, final_test=final_test,
                        loaded=loaded)[family]
-
-
-def run(root):
-    from p5_workflow import evaluate
-    results = {}
-    for scenario, splits in [('expanding', 'development_splits.csv'),
-                             ('loao', 'loao_splits.csv'), ('inner', 'inner_splits.csv')]:
-        paths = []
-        loaded = linear.load_data(root / 'features.csv', root / splits)
-        for no_quotes in ([False, True] if scenario == 'expanding' else [False]):
-            trained = train_files(root, scenario, splits, no_quotes=no_quotes, loaded=loaded)
-            paths.extend(trained.values())
-        del loaded
-        output = root / scenario / 'evaluation_classified'
-        evaluate(root / 'features.csv', root / splits, paths, output)
-        metadata = json.loads((output / 'metadata.json').read_text())
-        audit = pd.read_csv(output / 'comparison_audit.csv')
-        metrics = pd.read_csv(output / 'classification_metrics.csv')
-        if metadata['classification_models_missing_probabilities'] or metadata['test_unlocked']:
-            raise ValueError('Incomplete or unlocked classification evaluation')
-        if not (audit.common_n.eq(audit.eligible_n).all() and audit.dropped_n.eq(0).all()):
-            raise ValueError('Incomplete classification sample coverage')
-        results[scenario] = {'predictions': metadata['evaluated_n'], 'models': int(audit.model.nunique()),
-                             'classification_groups': len(metrics), 'test_unlocked': False}
-    manifest = {'scope': 'Three-asset development run; not the full 17-asset final study',
-                'probabilities': 'Fitted L1/L2 logistic and XGBoost classifiers; training-prevalence baseline',
-                'selection': 'Unweighted mean inner-fold log loss; thresholds and preprocessing fit inside each fold',
-                'model_names': 'Regression bundle names retained; classifier column identifies the probability model',
-                'calibration': 'Raw model probabilities; no post-hoc calibration fitted on validation data',
-                'results': results,
-                'source_sha256': {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in
-                                  ['p5_classification.py', 'p3_linear.py', 'p4_tree.py', 'p5_validation_evaluation.py']}}
-    (root / 'classification_summary.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print('Real classification evaluation complete.', flush=True)
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / 'results/p5_real')
-    run(parser.parse_args().output.resolve())

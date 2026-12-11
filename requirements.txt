@@ -1,4 +1,4 @@
-# Dependencies for training, evaluation, and demo entry points.
+# Dependencies for training and evaluation.
 numpy>=1.26,<3
 pandas>=2.2,<3
 scikit-learn>=1.4,<2

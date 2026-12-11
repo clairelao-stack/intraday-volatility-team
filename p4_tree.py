@@ -1,4 +1,4 @@
-"""P4: XGBoost; --demo uses manually simulated predictions and does not train any models."""
+"""Fit XGBoost volatility forecasts."""
 import argparse
 import os
 from pathlib import Path
@@ -392,28 +392,10 @@ def run(
     print(f"Prediction rows: {len(predictions):,}")
     print(f"Trained models: {len(all_parameters):,}")
 
-#7
-def demo():
-    from placeholder_predictions import demo as run_demo
 
-    run_demo(
-        "tree",
-        ROOT,
-        PREDICTION_COLUMNS)
-        
-#8
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=__doc__)
-
-    parser.add_argument(
-        "--demo",
-        action="store_true")
-
-    parser.add_argument(
-        "--placeholder",
-        action="store_true",
-        help="Generate placeholder predictions")
 
     parser.add_argument(
         "--features",
@@ -443,40 +425,9 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    if args.demo and args.placeholder:
-        parser.error(
-            "--demo and --placeholder cannot be used together")
-
-    if (
-        (args.demo or args.placeholder)
-
-        and (
-            args.no_quotes
-            
-            or args.loao_features_dir is not None)
-    ):
-
-        parser.error("Experiment options require real model training.")
-
-    if args.demo:
-        demo()
-        
-    elif args.placeholder:
-        from placeholder_predictions import run as placeholder
-
-        output = args.out or (
-            ROOT
-            / "results/placeholder/predictions_tree.csv")
-
-        placeholder(
-            "tree",
-            args.features,
-            args.splits,
-            output)
-    else:
-        run(
-            features_path=args.features,
-            splits_path=args.splits,
-            out_path=args.out,
-            no_quotes=args.no_quotes,
-            loao_features_dir=args.loao_features_dir)
+    run(
+        features_path=args.features,
+        splits_path=args.splits,
+        out_path=args.out,
+        no_quotes=args.no_quotes,
+        loao_features_dir=args.loao_features_dir)

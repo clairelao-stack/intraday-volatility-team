@@ -1,11 +1,11 @@
-"""P1: Real data cleaning and labeling; --demo only copies synthetic samples to demonstrate the handoff format."""
+"""Clean intraday market data and construct realized volatility labels."""
 
 import argparse
 import csv
 import zipfile
 from pathlib import Path
 
-try:                          # --demo needs only the standard library; the real pipeline needs pandas / numpy
+try:
     import numpy as np
     import pandas as pd
 except ImportError:
@@ -32,7 +32,7 @@ BLOCK_START = {"trade": 0, "bid": 9, "ask": 18}  # First column of each block (D
 VALUE_COLS = ["open", "close", "high", "low", "value", "volume", "ticks"]
 VALUE_COLUMNS = [f"{b}_{c}" for b in ("trade", "bid", "ask") for c in VALUE_COLS]
 PANEL_COLUMNS = (["asset", "timestamp", "horizon"] + VALUE_COLUMNS
-                 + ["target_end", "rv", "y_log", "baseline_pred_log"])      # must equal examples/panel.csv
+                 + ["target_end", "rv", "y_log", "baseline_pred_log"])
 
 
 
@@ -281,16 +281,11 @@ def to_panel_rows(df, horizons=HORIZONS, max_missing=MAX_MISSING, invalid=INVALI
 
 
 def check_header(path):
-    """The column names and order of the output must equal the first line of examples/panel.csv exactly."""
-    example = ROOT / "examples/panel.csv"
-    if not example.exists():
-        return
-    with example.open(newline="") as f:
-        expected = next(csv.reader(f))
+    """Verify that the written panel has the expected column names and order."""
     with Path(path).open(newline="") as f:
         got = next(csv.reader(f))
-    if got != expected:
-        raise ValueError(f"Columns do not match examples/panel.csv:\n  expected {expected}\n  got      {got}")
+    if got != PANEL_COLUMNS:
+        raise ValueError(f"Unexpected panel columns:\n  expected {PANEL_COLUMNS}\n  got      {got}")
 
 
 def run(zip_path=None, out_path=None, assets=None, max_missing=MAX_MISSING, invalid=INVALID_LABELS, max_gap_run=MAX_GAP_RUN):
@@ -324,21 +319,8 @@ def run(zip_path=None, out_path=None, assets=None, max_missing=MAX_MISSING, inva
     print(f"P1 done: {out_path} ({sum(d['panel_rows'] for d in diags):,} rows); diagnostics: {diag_path}")
 
 
-def demo():
-    source = ROOT / "examples/panel.csv"
-    with source.open(newline="") as f:
-        rows = list(csv.DictReader(f))
-    assert len({(r["asset"], r["timestamp"], r["horizon"]) for r in rows}) == len(rows)
-    output = ROOT / "data/demo_panel.csv"
-    output.parent.mkdir(exist_ok=True)
-    output.write_text(source.read_text())
-    print(f"P1 synthetic interface demo: {len(rows)} rows -> {output}")
-    print("This is not a cleaned version of the raw CSVs; run python p1_data.py for the real data.")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--demo", action="store_true", help="only copy the synthetic sample to show the hand-off format")
     parser.add_argument("--zip", help="path to intraday.zip (default data/intraday.zip)")
     parser.add_argument("--out", help="output path (default data/panel.csv)")
     parser.add_argument("--assets", nargs="+", help="process only these assets, e.g. --assets TSLA NVDA")
@@ -351,8 +333,5 @@ if __name__ == "__main__":
     parser.add_argument("--invalid", choices=["blank", "drop"], default=INVALID_LABELS,
                         help="rows with an invalid label: blank = keep and leave the labels empty (default), drop = delete")
     args = parser.parse_args()
-    if args.demo:
-        demo()
-    else:
-        run(args.zip, args.out, args.assets, None if args.max_missing < 0 else args.max_missing, args.invalid,
+    run(args.zip, args.out, args.assets, None if args.max_missing < 0 else args.max_missing, args.invalid,
         None if args.max_gap_run < 0 else args.max_gap_run)

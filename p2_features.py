@@ -5,7 +5,6 @@ Features use data through the close of the current bar.
 Run python main.py features --model-ready to keep rows with a label and baseline.
 """
 import argparse
-import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -249,24 +248,8 @@ def run(panel_path=None, out_path=None, *, extra_windows=(), model_ready=False, 
               f"{(has_label & ~has_baseline).sum():,} labeled rows without a baseline.")
 
 
-def demo():
-    with (ROOT / "examples/panel.csv").open(newline="") as f:
-        panel = list(csv.DictReader(f))
-    source = ROOT / "examples/features.csv"
-    with source.open(newline="") as f:
-        features = list(csv.DictReader(f))
-    key = lambda r: (r["asset"], r["timestamp"], r["horizon"])
-    assert {key(r) for r in panel} == {key(r) for r in features}
-    output = ROOT / "data/demo_features.csv"
-    output.parent.mkdir(exist_ok=True)
-    output.write_text(source.read_text())
-    print(f"P2 demo copied {len(features)} example rows to {output}")
-    print("Run without --demo to build features from data/panel.csv.")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo", action="store_true")
     parser.add_argument("--panel", type=Path, default=ROOT / "data/panel.csv", help="P1 input panel")
     parser.add_argument("--out", type=Path, default=ROOT / "data/features.csv", help="Output CSV or .csv.gz file")
     parser.add_argument("--extra-windows", type=int, nargs="+", default=(),
@@ -274,11 +257,8 @@ if __name__ == "__main__":
     parser.add_argument("--model-ready", action="store_true", help="Keep rows with a valid label and baseline")
     parser.add_argument("--exclude-peer", help="Leave this asset out of peer averages and omit its volume z-score")
     args = parser.parse_args()
-    if args.demo:
-        demo()
-    else:
-        try:
-            run(args.panel, args.out, extra_windows=args.extra_windows,
-                model_ready=args.model_ready, exclude_peer=args.exclude_peer)
-        except (FileNotFoundError, ValueError) as error:
-            parser.exit(2, f"P2 failed: {error}\n")
+    try:
+        run(args.panel, args.out, extra_windows=args.extra_windows,
+            model_ready=args.model_ready, exclude_peer=args.exclude_peer)
+    except (FileNotFoundError, ValueError) as error:
+        parser.exit(2, f"P2 failed: {error}\n")

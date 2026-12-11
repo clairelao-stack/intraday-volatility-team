@@ -17,9 +17,7 @@ Data flow: `data/intraday.zip` → P1 `data/panel.csv` → P2 `data/features.csv
 ## Current scope
 
 - P1/P2 preparation, P3/P4 regression, and P5 regression and classification evaluation are implemented.
-- `python p5_real.py all` fits real models and evaluates a three-asset development fixture (TSLA, NVDA, AMZN), including expanding windows, inner folds, leave-one-asset-out (LOAO) validation, and matched models with and without quote features. These results are development evidence, not a completed 17-asset study.
 - `p5_full.py` runs the 17-asset study on one machine. It validates March through June 2021 and reserves July for a separate frozen test. Expanding validation includes logistic classifiers. Leave-one-asset-out (LOAO) validation and July retain all regressions and use historical prevalence and XGBoost for classification.
-- `--demo` commands and `p5_workflow.py placeholder` check interfaces only. Their outputs are not model-performance evidence.
 
 ## Data and prediction contracts
 
@@ -44,19 +42,10 @@ Use Python 3.11. From a fresh clone:
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-local.lock.txt
-python main.py demo
 python -m unittest discover -s tests -v
 ```
 
-The demo uses synthetic examples. Raw data, generated outputs, and `.venv` are excluded from Git. Place the 17-asset archive at `data/intraday.zip` before running real-data commands.
-
-To prepare strict data and run the three-asset development experiment:
-
-```bash
-python main.py data --max-missing 0
-python main.py features --model-ready
-python p5_real.py all
-```
+Place the 17-asset archive at `data/intraday.zip` before running the study.
 
 To run the full study from `data/intraday.zip` on one machine, use a fresh output directory and run:
 

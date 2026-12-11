@@ -1,4 +1,4 @@
-import copy
+from datetime import datetime, timedelta, timezone
 import math
 from pathlib import Path
 import sys
@@ -8,26 +8,56 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import p5_validation_evaluation as p5
-from placeholder_predictions import generate
 
 
 class ContractTests(unittest.TestCase):
     def setUp(self):
-        self.features = p5.check_features(p5.read_csv(ROOT / 'examples/features.csv'))
+        self.features = []
+        for day in (1, 2, 3):
+            start = datetime(2021, 3, day, 15, tzinfo=timezone.utc)
+            for asset, base in [('A', .1), ('B', .2)]:
+                for horizon in (5, 15, 30):
+                    rv = base + day / 100
+                    self.features.append(dict(
+                        asset=asset, timestamp=start.isoformat(), horizon=horizon,
+                        target_end=(start + timedelta(minutes=horizon)).isoformat(),
+                        rv=rv, y_log=math.log(rv + p5.EPSILON),
+                        baseline_pred_log=math.log(base + p5.EPSILON),
+                    ))
         self.splits = p5.make_time_split(self.features, '2021-03-03T00:00:00+00:00',
                                         '2021-03-04T00:00:00+00:00')
-        self.predictions = generate('linear', self.features, self.splits) + generate('tree', self.features, self.splits)
+        models = ['historical_baseline'] + [
+            f'{family}_{mode}' for family in ('ridge', 'lasso', 'xgboost')
+            for mode in ('per_asset', 'pooled', 'pooled_id')
+        ]
+        # Fixed inputs to the evaluator. No classifier or prediction generator is needed.
+        features = {p5.row_key(row): row for row in self.features}
+        self.predictions = []
+        for split in self.splits:
+            if split['split'] == 'validation':
+                row = features[p5.row_key(split)]
+                self.predictions.extend(
+                    dict(row, fold=split['fold'], split='validation',
+                         model=model, y_pred_log=row['baseline_pred_log'], p_high=.5)
+                    for model in models
+                )
 
     def test_all_model_modes_and_metrics(self):
         with tempfile.TemporaryDirectory() as output:
             result = p5.evaluate(self.predictions, self.features, self.splits, output)
         self.assertEqual(len({r['model'] for r in self.predictions}), 10)
-        self.assertTrue(result['metadata']['synthetic_only'])
+        self.assertFalse(result['metadata']['synthetic_only'])
         self.assertFalse(result['metadata']['test_unlocked'])
         self.assertFalse(result['metadata']['classification_models_missing_probabilities'])
         self.assertTrue(result['regression'])
         self.assertTrue(result['classification'])
-        self.assertTrue(all(r['r2_oos'] == 0 for r in result['regression'] if r['model'] == 'DEMO_BASELINE'))
+        self.assertTrue(all(r['r2_oos'] == 0 for r in result['regression'] if r['model'] == 'historical_baseline'))
+
+    def test_legacy_simulated_predictions_keep_their_provenance_flag(self):
+        predictions = [dict(row, model='DEMO_' + row['model']) for row in self.predictions]
+        with tempfile.TemporaryDirectory() as output:
+            result = p5.evaluate(predictions, self.features, self.splits, output)
+        self.assertTrue(result['metadata']['synthetic_only'])
 
     def test_regression_metrics_against_hand_calculation(self):
         rows = [{'y_log': math.log(a + p5.EPSILON), 'y_pred_log': math.log(b + p5.EPSILON),
@@ -47,18 +77,6 @@ class ContractTests(unittest.TestCase):
         self.assertAlmostEqual(metrics['recall'], .5)
         self.assertAlmostEqual(metrics['precision'], .5)
         self.assertAlmostEqual(metrics['brier'], .325)
-
-    def test_validation_truth_cannot_change_placeholder_predictions(self):
-        changed = copy.deepcopy(self.features)
-        validation = {p5.row_key(s) for s in self.splits if s['split'] == 'validation'}
-        for row in changed:
-            if p5.row_key(row) in validation:
-                row['y_log'] += .7
-                row['rv'] = math.exp(row['y_log']) - p5.EPSILON
-        before = generate('linear', self.features, self.splits)
-        after = generate('linear', changed, self.splits)
-        self.assertEqual([(r['y_pred_log'], r['p_high'], r['high_vol_threshold']) for r in before],
-                         [(r['y_pred_log'], r['p_high'], r['high_vol_threshold']) for r in after])
 
     def test_duplicate_prediction_rejected(self):
         with self.assertRaises(ValueError):
@@ -80,7 +98,7 @@ class ContractTests(unittest.TestCase):
             p5.align_predictions(self.predictions, self.features, self.splits)
 
     def test_missing_model_horizon_rejected(self):
-        rows = [r for r in self.predictions if not (r['model'] == 'DEMO_BASELINE' and r['horizon'] == 5)]
+        rows = [r for r in self.predictions if not (r['model'] == 'historical_baseline' and r['horizon'] == 5)]
         with self.assertRaises(ValueError):
             p5.align_predictions(rows, self.features, self.splits)
 
@@ -95,7 +113,7 @@ class ContractTests(unittest.TestCase):
             p5.evaluate(self.predictions, self.features, self.splits, output)
 
     def test_wrong_training_threshold_rejected(self):
-        self.predictions[0]['high_vol_threshold'] *= 2
+        self.predictions[0]['high_vol_threshold'] = 10.
         with tempfile.TemporaryDirectory() as output, self.assertRaises(ValueError):
             p5.evaluate(self.predictions, self.features, self.splits, output)
 
@@ -122,10 +140,13 @@ class ContractTests(unittest.TestCase):
 
     def test_loao_fallback_uses_only_training_assets(self):
         loao = p5.make_loao_splits(self.splits)
-        rows = generate('tree', self.features, loao)
         context = p5.training_context(self.features, loao)
-        for row in rows:
+        features = {p5.row_key(row): row for row in self.features}
+        validation = [dict(features[p5.row_key(split)], fold=split['fold'])
+                      for split in loao if split['split'] == 'validation']
+        for row in p5.attach_context(validation, context):
             self.assertNotIn((row['fold'], row['asset'], row['horizon']), context['thresholds'])
+            self.assertEqual(row['threshold_source'], 'pooled_train_unseen_asset')
             self.assertEqual(row['high_vol_threshold'], context['pooled_thresholds'][(row['fold'], row['horizon'])])
         p5.validate_splits(self.features, loao)
 
