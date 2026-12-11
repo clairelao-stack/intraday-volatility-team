@@ -17,9 +17,22 @@ import p3_linear
 from p5_workflow import evaluate
 
 KEY = ['asset', 'timestamp', 'horizon']
-WINDOWS = {'may': ('2021-05-01', '2021-06-01'), 'june': ('2021-06-01', '2021-07-01')}
+WINDOWS = {'march': ('2021-03-01', '2021-04-01'), 'april': ('2021-04-01', '2021-05-01'),
+           'may': ('2021-05-01', '2021-06-01'), 'june': ('2021-06-01', '2021-07-01')}
 FINAL = ('2021-07-01', '2021-08-01')
-POLICIES = {'strict': 0, 'relaxed': -1}
+# Keep relaxed as an alias for the same five-minute limit used by P1.
+POLICIES = {
+    'gap5': {'max_missing': None, 'max_gap_run': 5},
+    'relaxed': {'max_missing': None, 'max_gap_run': 5},
+    'strict': {'max_missing': 0, 'max_gap_run': 0},
+}
+
+
+CLASSIFICATION_SCOPE = {
+    'expanding': 'full',
+    'loao': 'loao_xgb_classification_only_v1',
+    'final_test': 'july_xgb_classification_only_v1',
+}
 
 
 def digest(path):
@@ -98,13 +111,13 @@ def _study_cutoff(final):
 def prepare_panel(archive, destination, policy, *, final=False):
     """Apply the study cutoff before P1 constructs any forward labels."""
     cutoff = _study_cutoff(final)
-    max_missing = 0 if policy == 'strict' else None
+    label_options = POLICIES[policy]
     with zipfile.ZipFile(archive) as zf:
         assets = sorted(name[:-4] for name in zf.namelist() if name.endswith('.csv'))
         for i, asset in enumerate(assets):
             bars, _ = p1_data.clean_asset(zf, asset)
             bars = bars.loc[(bars.index < cutoff) & (bars.index.dayofweek < 5)]
-            rows, _ = p1_data.to_panel_rows(bars, max_missing=max_missing)
+            rows, _ = p1_data.to_panel_rows(bars, **label_options)
             rows.to_csv(destination, mode='a' if i else 'w', header=(i == 0),
                         index=False, float_format='%.12g')
             print(f'Prepared {asset}: {len(rows):,} panel rows', flush=True)
@@ -130,11 +143,17 @@ def check_policy(panel, features, policy, horizons, *, final=False):
         end = bars.timestamp + pd.Timedelta(minutes=h)
         # The row H steps ahead must be exactly H minutes later in the same session.
         valid = sessions.timestamp.shift(-h).eq(end)
-        if policy == 'strict':
-            # Every price from t through t+H must be observed.
-            valid &= bars.trade_close.notna().rolling(h + 1).sum().shift(-h).eq(h + 1)
-        else:
-            valid &= sessions.trade_close.ffill().notna()
+        # A price must already be available that day. A gap touching the
+        # window is measured over its entire run, even across t or t+H.
+        valid &= sessions.trade_close.ffill().notna()
+        absent = bars.trade_close.isna()
+        new_run = (bars.asset.ne(bars.asset.shift()) | day.ne(day.shift())
+                   | absent.ne(absent.shift())
+                   | bars.timestamp.diff().ne(pd.Timedelta(minutes=1)))
+        run_length = absent.groupby(new_run.cumsum(), sort=False).transform('sum')
+        # valid above already confines the complete H+1 rows to one asset/day.
+        longest = run_length.rolling(h + 1).max().shift(-h)
+        valid &= longest.le(POLICIES[policy]['max_gap_run'])
         labels_match = (bars.target_end.equals(end.where(valid))
                         and bars.rv.notna().equals(valid)
                         and bars.y_log.notna().equals(valid))
@@ -168,6 +187,7 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
     from p5_classification import train_files
 
     final = scenario == 'final_test'
+    scope = CLASSIFICATION_SCOPE[scenario]
     if (output / 'complete.json').exists():
         print(f'Already audited, skipping {output}', flush=True)
         return
@@ -193,22 +213,59 @@ def run_batch(output, feature_file, split, scenario, coverage, peer_file=None, h
         loaded = p3_linear.load_data(work / 'features.csv', work / 'splits.csv')
         for no_quotes in variants:
             trained = train_files(work, scenario, 'splits.csv', no_quotes=no_quotes,
-                                  final_test=final, loaded=loaded)
+                                  final_test=final, loaded=loaded, skip_logistic=scope != 'full')
             predictions.extend(trained.values())
         del loaded
         evaluate(feature_file, split_path, predictions, output / 'evaluation',
                  include_test=final, panel=history)
-    audit = pd.read_csv(output / 'evaluation/comparison_audit.csv')
     metadata = json.loads((output / 'evaluation/metadata.json').read_text())
-    modes = 1 if p3_linear.fixed_pooled_profile() else (2 if held else 3)
-    expected = 1 + 3 * modes * (2 if scenario == 'expanding' else 1)
-    if (metadata['test_unlocked'] != final or metadata['synthetic_only']
-            or len(audit) != expected or audit.model.nunique() != expected
-            or not audit.split.eq('test' if final else 'validation').all()
-            or metadata['classification_models_missing_probabilities']
-            or not (audit.common_n.eq(audit.eligible_n) & audit.dropped_n.eq(0)).all()):
-        raise ValueError(f'P5 failed the probability or coverage audit: {output}')
+    metadata['classification_scope'] = scope
+    profile = 'fixed-pooled' if p3_linear.fixed_pooled_profile() else 'full'
+    scores = batch_scores(output, scenario, profile, metadata)
+    metadata['intentionally_skipped_classification'] = sorted(
+        scores.loc[scores.classification_status.eq('not_run_logistic'), 'model'])
     (output / 'complete.json').write_text(json.dumps(metadata, indent=2) + '\n')
+
+
+def batch_scores(batch, scenario, profile, status):
+    """Verify regression coverage and allow only the planned classification omissions."""
+    final = scenario == 'final_test'
+    split = 'test' if final else 'validation'
+    scope = CLASSIFICATION_SCOPE[scenario]
+    modes = ['pooled'] if profile == 'fixed-pooled' else p3_linear.MODES
+    if scenario == 'loao':
+        modes = [mode for mode in modes if mode != 'per_asset']
+    linear = {f'{name}_{mode}' for name in ('ridge', 'lasso') for mode in modes}
+    fitted = linear | {f'xgboost_{mode}' for mode in modes}
+    models = {'historical_baseline'} | fitted
+    if scenario == 'expanding':
+        models.update(f'{name}__no_quotes' for name in fitted)
+    skipped = linear if scope != 'full' else set()
+    audit = pd.read_csv(batch / 'evaluation/comparison_audit.csv')
+    if (status['test_unlocked'] != final or status['synthetic_only']
+            or status.get('classification_scope', 'full') != scope
+            or set(status['classification_models_missing_probabilities']) != skipped
+            or len(audit) != len(models) or set(audit.model) != models
+            or not audit.split.eq(split).all()
+            or not (audit.input_n.eq(audit.eligible_n) & audit.common_n.eq(audit.eligible_n)
+                    & audit.dropped_n.eq(0)).all()):
+        raise ValueError(f'P5 failed the probability or coverage audit: {batch}')
+
+    reg = pd.read_csv(batch / 'evaluation/metrics.csv')
+    cls = pd.read_csv(batch / 'evaluation/classification_metrics.csv')
+    reg = reg.loc[reg.group_by.eq('overall')]
+    cls = cls.loc[cls.group_by.eq('overall')]
+    keys = ['fold', 'horizon', 'model', 'split', 'n']
+    scores = reg.merge(cls, on=keys, how='outer', validate='one_to_one', indicator=True)
+    if (len(scores) != len(models) or set(reg.model) != models or set(cls.model) != models - skipped
+            or not scores.split.eq(split).all() or scores.n.nunique() != 1
+            or scores._merge.eq('right_only').any()
+            or set(scores.loc[scores._merge.eq('left_only'), 'model']) != skipped):
+        raise ValueError(f'Unexpected regression or classification coverage in {batch}')
+    scores['classification_status'] = 'available'
+    scores.loc[scores._merge.eq('left_only'), 'classification_status'] = 'not_run_logistic'
+    scores['classification_scope'] = scope
+    return scores.drop(columns='_merge')
 
 
 def summarize(output, *, final=False):
@@ -218,7 +275,6 @@ def summarize(output, *, final=False):
         raise ValueError(f'No study found in {output}. Check --output and --policy.')
     settings = json.loads(manifest.read_text())
     tables = []
-    keys = ['fold', 'horizon', 'model', 'split', 'n']
     # Only run_batch writes complete.json, after checking coverage and probabilities.
     markers = list(output.glob('expanding/*/h*/complete.json'))
     markers.extend(output.glob('loao/*/h*/*/complete.json'))
@@ -229,17 +285,7 @@ def summarize(output, *, final=False):
         batch = marker.parent
         scenario = 'final_test' if final else batch.relative_to(output).parts[0]
         status = json.loads(marker.read_text())
-        if status['test_unlocked'] != final or status['synthetic_only'] or status['classification_models_missing_probabilities']:
-            raise ValueError(f'Expected complete {expected_split} results in {batch}')
-
-        # Keep overall metrics. Asset and time-of-day breakdowns stay in their own files.
-        metrics = pd.read_csv(batch / 'evaluation/metrics.csv')
-        classes = pd.read_csv(batch / 'evaluation/classification_metrics.csv')
-        reg = metrics.loc[metrics.group_by.eq('overall')]
-        cls = classes.loc[classes.group_by.eq('overall')]
-        scores = reg.merge(cls, on=keys, how='outer', validate='one_to_one', indicator=True)
-        if scores.empty or not scores._merge.eq('both').all() or not scores.split.eq(expected_split).all():
-            raise ValueError(f'Regression and classification must match on {expected_split} rows in {batch}')
+        scores = batch_scores(batch, scenario, settings.get('profile', 'full'), status)
         scores['scenario'] = scenario
         tables.append(scores)
 
@@ -260,7 +306,11 @@ def summarize(output, *, final=False):
     summary['rmse_rank'] = summary.groupby(group).rmse_log.rank(method='min').astype(int)
     columns = ['policy', 'profile', 'train_stride', *group, 'model', 'n', 'rmse_rank',
                'rmse_log', 'mae_log', 'r2_oos', 'qlike', 'spearman',
-               'pr_auc_ap', 'recall', 'probability_threshold', 'brier', 'ece']
+               'pr_auc_ap', 'recall', 'probability_threshold', 'brier', 'ece',
+               'classification_status', 'classification_scope']
+    if final:
+        columns.remove('scenario')
+        columns.insert(0, 'scenario')
     if 'mae_rv' in summary:
         columns.insert(columns.index('mae_log') + 1, 'mae_rv')
     summary = summary[columns].sort_values(group + ['rmse_rank', 'model'])
@@ -277,11 +327,11 @@ def summarize(output, *, final=False):
 
 def run(args):
     final = args.stage == 'final'
-    if final and (not args.frozen or args.profile != 'full' or args.policy != 'strict'
+    if final and (not args.frozen or args.profile != 'full' or args.policy != 'gap5'
                   or args.train_stride != 1 or args.held_assets
                   or sorted(args.horizons) != sorted(p1_data.HORIZONS)
                   or args.windows != list(WINDOWS) or args.scenarios != ['expanding', 'loao']):
-        raise ValueError('Use final --frozen only after locking the full strict protocol, all horizons.')
+        raise ValueError('Use final --frozen only after locking the full gap5 protocol, all horizons.')
     if not final and args.frozen:
         raise ValueError('--frozen is only for final')
     if args.stage == 'summary':
@@ -315,7 +365,7 @@ def run(args):
             prepare_panel(raw, panel, args.policy, final=final)
         if not args.features:
             p2_features.run(panel, features, model_ready=True)
-    manifest = {'policy': args.policy, 'max_missing': POLICIES[args.policy],
+    manifest = {'policy': args.policy, **POLICIES[args.policy],
                 'panel': str(panel), 'panel_sha256': digest(panel),
                 'features': str(features), 'features_sha256': digest(features),
                 'external': external, 'raw_sha256': None if external else digest(raw),
@@ -326,7 +376,7 @@ def run(args):
                 'held_assets': args.held_assets,
                 'final_test_locked': not final}
     if previous:
-        for key in ('policy', 'panel_sha256', 'features_sha256', 'raw_sha256', 'code', 'profile', 'train_stride'):
+        for key in ('policy', 'max_missing', 'max_gap_run', 'panel_sha256', 'features_sha256', 'raw_sha256', 'code', 'profile', 'train_stride'):
             if previous.get(key) != manifest[key]:
                 raise ValueError(f'{key} changed. Keep old results and choose a separate --output directory.')
     if not previous or not final:
@@ -406,7 +456,8 @@ if __name__ == '__main__':
     parser.add_argument('--frozen', action='store_true', help='Confirm methods are frozen for July testing')
     parser.add_argument('--train-stride', type=int, choices=[1, 2, 5, 10, 15], default=1)
     parser.add_argument('--profile', choices=['full', 'fixed-pooled'], default='full')
-    parser.add_argument('--policy', choices=POLICIES, required=True)
+    parser.add_argument('--policy', choices=POLICIES, default='gap5',
+                        help='Default: gap5. Exclude windows touching more than five consecutive no-trade minutes.')
     parser.add_argument('--output', type=Path, default=ROOT / 'results/p5_full')
     parser.add_argument('--panel', type=Path)
     parser.add_argument('--features', type=Path)

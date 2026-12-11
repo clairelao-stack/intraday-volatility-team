@@ -18,7 +18,7 @@ Data flow: `data/intraday.zip` → P1 `data/panel.csv` → P2 `data/features.csv
 
 - P1/P2 preparation, P3/P4 regression, and P5 regression and classification evaluation are implemented.
 - `python p5_real.py all` fits real models and evaluates a three-asset development fixture (TSLA, NVDA, AMZN), including expanding windows, inner folds, leave-one-asset-out (LOAO) validation, and matched models with and without quote features. These results are development evidence, not a completed 17-asset study.
-- `p5_full.py` runs the 17-asset study in batches. The complete study and the locked July final test have not been completed.
+- `p5_full.py` runs the 17-asset study on one machine. It validates March through June 2021 and reserves July for a separate frozen test. Expanding validation includes logistic classifiers. Leave-one-asset-out (LOAO) validation and July retain all regressions and use historical prevalence and XGBoost for classification.
 - `--demo` commands and `p5_workflow.py placeholder` check interfaces only. Their outputs are not model-performance evidence.
 
 ## Data and prediction contracts
@@ -32,7 +32,7 @@ Data flow: `data/intraday.zip` → P1 `data/panel.csv` → P2 `data/features.csv
 
 Use timezone-aware UTC timestamps. P1 defines `RV` from the next H one-minute log returns; `target_end` is the last minute in that window. Models must not use `rv`, `y_log`, or `target_end` as features. Fit imputation, scaling, normalization, and hyperparameter selection within each training fold.
 
-P1 currently defaults to allowing no-trade minutes in a label window. The main 17-asset study uses the strict rule (`--max-missing 0` in P1), which requires genuine one-minute returns throughout the forward window. A panel and its P2 features must use the same rule as the selected `p5_full.py --policy`; a default P1 panel cannot be passed to `--policy strict` without rebuilding it.
+The full study defaults to `gap5`. A label is excluded if its forward window touches a run of six or more consecutive minutes without a trade. Separate short gaps do not add up toward this limit. P1 and P5 must use the same policy. For development, `relaxed` applies the same gap limit and `strict` requires a fully observed window.
 
 See [P5_HANDOFF.md](P5_HANDOFF.md) for the exact prediction columns, classification thresholds, LOAO requirements, metrics, and evaluation checks.
 
@@ -58,14 +58,13 @@ python main.py features --model-ready
 python p5_real.py all
 ```
 
-To check coverage and then run the full 17-asset development study with those matching files:
+To run the full study from `data/intraday.zip` on one machine, use a fresh output directory and run:
 
 ```bash
-python p5_full.py coverage --policy strict --panel data/panel.csv --features data/features.csv
-python p5_full.py run --policy strict --panel data/panel.csv --features data/features.csv
+python p5_full.py run
 ```
 
-These full-data commands are computationally expensive. [LOCAL_SETUP.md](LOCAL_SETUP.md) explains smaller profiles, selected batches, input reuse, and the locked final-test workflow. The July test must remain closed until the team freezes the label, feature, training, and scoring protocol.
+This prepares development data, runs expanding and LOAO validation, and writes `results/p5_full/gap5/summary.csv`. After freezing the protocol, run `python p5_full.py final --frozen` for July. See [LOCAL_SETUP.md](LOCAL_SETUP.md#full-17-asset-development-study) for coverage checks, model counts and outputs.
 
 ## Comparisons to report
 

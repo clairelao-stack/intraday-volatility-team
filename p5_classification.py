@@ -120,10 +120,13 @@ def attach_probabilities(regression, probabilities):
 
 
 def train_files(root, scenario, splits, families=('linear', 'tree'), no_quotes=False,
-                *, final_test=False, loaded=None):
-    """Fit all requested classifiers on shared folds and attach their probabilities."""
+                *, final_test=False, loaded=None, skip_logistic=False):
+    """Keep baseline probabilities and all regressions when skipping logistic fits."""
     if not families or len(set(families)) != len(families) or set(families) - {'linear', 'tree'}:
         raise ValueError('Classification families must be distinct linear or tree models')
+    names = ('ridge', 'lasso') if 'linear' in families and not skip_logistic else ()
+    if 'tree' in families:
+        names += ('xgboost',)
     split_name = 'test' if final_test else 'validation'
     evaluation_role = 'test' if final_test else 'val'
     variant = 'no_quotes' if no_quotes else 'all_features'
@@ -178,14 +181,14 @@ def train_files(root, scenario, splits, families=('linear', 'tree'), no_quotes=F
             baseline['classifier'] = 'training_prevalence'
             baseline['high_vol_threshold'] = thresholds(tr, ev, context)
             outputs['linear'].append(baseline)
+        if not names:
+            continue
         for mode in linear.training_modes():
             if loao and mode == 'per_asset':
                 continue
             tasks = [(asset, tr.loc[tr.asset == asset], group)
                      for asset, group in ev.groupby('asset')] if mode == 'per_asset' else [('ALL', tr, ev)]
             for asset, training, validation in tasks:
-                names = (('ridge', 'lasso') if 'linear' in families else ()) + (
-                    ('xgboost',) if 'tree' in families else ())
                 print(f'{scenario}/{variant}: {fold} H={horizon} {"/".join(names)}_{mode} {asset}',
                       flush=True)
                 context = threshold_context(training)
@@ -208,14 +211,23 @@ def train_files(root, scenario, splits, families=('linear', 'tree'), no_quotes=F
                                               horizon=int(horizon), asset=asset))
     destinations = {}
     for family in families:
-        result = attach_probabilities(regressions[family], pd.concat(outputs[family], ignore_index=True))
+        regression = regressions[family]
+        probabilities = pd.concat(outputs[family], ignore_index=True)
+        if family == 'linear' and skip_logistic:
+            # Only the baseline has probabilities. Keep Ridge and Lasso predictions intact.
+            baseline = regression.model.eq('historical_baseline')
+            classified = attach_probabilities(regression.loc[baseline], probabilities)
+            result = pd.concat([classified, regression.loc[~baseline]], ignore_index=True)
+        else:
+            result = attach_probabilities(regression, probabilities)
         result.timestamp = result.timestamp.dt.strftime('%Y-%m-%dT%H:%M:%S+00:00')
         if no_quotes:
             result = result.loc[result.model != 'historical_baseline'].copy()
             result['model'] += '__no_quotes'
         destination = directory / f'predictions_{family}_classified.csv'
         result.to_csv(destination, index=False)
-        pd.DataFrame(fitted[family]).to_csv(directory / f'classification_{family}_parameters.csv', index=False)
+        if fitted[family]:
+            pd.DataFrame(fitted[family]).to_csv(directory / f'classification_{family}_parameters.csv', index=False)
         destinations[family] = destination
     return destinations
 

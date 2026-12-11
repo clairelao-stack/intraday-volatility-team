@@ -23,7 +23,7 @@ python main.py data
 python main.py features --model-ready
 ```
 
-Reuse existing outputs only if they match the intended inputs and label policy. P1 currently defaults to allowing missing minutes in label windows. To reproduce data prepared with the earlier strict policy, pass `--max-missing 0` to P1. Rebuild matching P2 features and P5 outputs if the policy changes.
+Reuse existing outputs only if they match the intended inputs and label policy. P1 defaults to a maximum run of five consecutive no-trade minutes. To reproduce data prepared with the earlier strict policy, pass `--max-missing 0` to P1. Rebuild matching P2 features and P5 outputs if the policy changes.
 
 | Output | Purpose |
 | --- | --- |
@@ -61,32 +61,29 @@ The synthetic demo writes to `results/p5_demo/`; the placeholder workflow writes
 
 ## Full 17-asset development study
 
-Use the strict label policy for the main study. The May and June validation
-windows use a global 30-minute purge. The July final test remains locked.
-The all-asset command writes separate fold and horizon batches and runs
-regression, classification, and P5 evaluation. Expanding batches compare
-matched quote ablations. LOAO batches regenerate features excluding the
-held-out asset from the peer inputs. Hyperparameter selection uses purged
-inner CV within each batch's training data.
-
-Reuse the verified strict data preparation outputs:
+Start with `data/intraday.zip` and a fresh output directory. The default `gap5` policy excludes any window touching a run of more than five consecutive no-trade minutes. There is no cap on the total number of missing minutes across separate short runs.
 
 ```bash
-python p5_full.py coverage --policy strict --panel data/panel.csv --features data/features.csv
-python p5_full.py run --policy strict --panel data/panel.csv --features data/features.csv
+# Optional coverage check without training
+python p5_full.py coverage
+
+# All development folds and horizons on one machine
+python p5_full.py run
 ```
 
-Reuse the rebuilt relaxed P1 panel and build its matching P2 features:
+The runner uses January onward for training, a 30-minute purge and monthly expanding validation from March through June 2021. It rebuilds peer features for each eligible held-out asset. Hyperparameter selection uses purged inner folds within each training set. For the study archive, the full profile gives the following counts.
 
-```bash
-python p5_full.py run --policy relaxed --panel results/label_policy/panel_relaxed.csv
-```
+| Stage | Batches | Regression rows per batch | Rows with classification metrics per batch |
+| --- | ---: | ---: | ---: |
+| Expanding validation, including quote ablations | 12 | 19 | 19 |
+| Leave-one-asset-out validation | 105 | 7 | 3 |
+| July test | 3 | 10 | 4 |
 
-Omit both input flags to run P1 and P2 from the raw ZIP. If a run stops after preparation, supply the generated pair
-with `--panel` and `--features` on the next invocation. A reused pair must come
-from the same label policy. Input paths and hashes are recorded in
-`results/p5_full/<policy>/inputs.json`. Use `--windows`, `--horizons`, or
-`--scenarios` to select batches.
+The first stage includes L1 and L2 logistic classifiers. LOAO and July skip those fits, keep Ridge and Lasso regression, and report probabilities for the historical baseline and XGBoost. The summary marks skipped classification as `not_run_logistic` and leaves those metrics empty. Missing baseline or XGBoost probabilities fail the audit.
+
+The development summary is `results/p5_full/gap5/summary.csv` (963 rows). After all choices are frozen, run `python p5_full.py final --frozen` to train on January–June and evaluate July at H=5, 15 and 30. The test summary is `results/p5_full/gap5/final_test/summary.csv` (30 rows). July requires the full `gap5` protocol.
+
+Use `--windows`, `--horizons` or `--scenarios` to select development batches. The runner records inputs in `results/p5_full/<policy>/inputs.json`. Reuse only matching `--panel` and `--features` files. Start a separate `--output` directory if your earlier results used another code version or policy. For development, `--policy relaxed` uses the same gap limit as `gap5`, while `--policy strict` disallows gaps.
 
 Per-asset, pooled, and pooled-with-ID comparisons share validation samples.
 An asset must have validation rows and at least one usable purged training CV
