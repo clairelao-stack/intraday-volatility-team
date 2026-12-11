@@ -75,6 +75,7 @@ def trailing(values, segments, window):
 
 
 def price_features(bars, segments, windows):
+    """4.1 Price and volatility: Measure past returns, realized volatility, and the current price's position within its recent range."""
     close = bars["trade_close"].where(bars["trade_close"] > 0)
     high = bars["trade_high"].where(bars["trade_high"] > 0)
     low = bars["trade_low"].where(bars["trade_low"] > 0)
@@ -101,6 +102,7 @@ def price_features(bars, segments, windows):
 
 
 def activity_features(bars, segments, windows, minute_since_open):
+    """4.2 Trading activity: Summarize trading and compare current volume with recent and same-time-of-day activity."""
     activity = bars[["trade_volume", "trade_value", "trade_ticks"]]
     activity = activity.where(activity >= 0)
     volume = activity["trade_volume"]
@@ -126,6 +128,7 @@ def activity_features(bars, segments, windows, minute_since_open):
 
 
 def quote_features(bars, segments, windows):
+    """4.3 Quote and liquidity: Measure bid-ask spreads, midpoint returns, and imbalances in bid and ask activity."""
     bid, ask = bars["bid_close"], bars["ask_close"]
     # Leave the midpoint blank if a price is missing or the bid exceeds the ask.
     midpoint = ((bid + ask) / 2).where((bid > 0) & (ask >= bid))
@@ -148,6 +151,7 @@ def quote_features(bars, segments, windows):
 
 
 def calendar_features(local):
+    """4.4 Calendar features: Record minutes since the open, time of day, and day of the week."""
     minute = local.hour * 60 + local.minute - OPEN_MIN
     angle = 2 * np.pi * minute / N_RTH_MIN
     columns = {"x_minute_of_day": minute, "x_time_of_day_sin": np.sin(angle),
@@ -165,6 +169,7 @@ def market_totals(prepared, names, exclude_peer):
 
 
 def peer_features(price, market, names, include_self_in_market):
+    """4.4 Cross-asset features: Average the other assets' returns and realized volatility at the same timestamp."""
     sums, counts = (table.reindex(price.index) for table in market)
     if include_self_in_market:
         # Remove this asset from both the sum and the count.
@@ -225,6 +230,7 @@ def run(panel_path=None, out_path=None, *, extra_windows=(), model_ready=False, 
                 activity["x_volume_tod_z"] = np.nan
             quotes = quote_features(bars, segments, windows)
             peers = peer_features(price, market, peer_names, asset != exclude_peer)
+            # Sections 4.1-4.3 produce the first three blocks. Section 4.4 produces both calendar and peers.
             features = pd.concat([price, activity, quotes, calendar, peers], axis=1)
             features = features.replace([np.inf, -np.inf], np.nan)
             result = rows.join(features, on="timestamp", validate="many_to_one")
